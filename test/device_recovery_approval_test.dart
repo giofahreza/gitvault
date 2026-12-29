@@ -7,7 +7,9 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gitvault/core/crypto/crypto_manager.dart';
 import 'package:gitvault/core/crypto/key_storage.dart';
+import 'package:gitvault/core/notes/note_drawing.dart';
 import 'package:gitvault/core/services/github_service.dart';
+import 'package:gitvault/data/models/note.dart';
 import 'package:gitvault/data/repositories/notes_repository.dart';
 import 'package:gitvault/data/repositories/sync_engine.dart';
 import 'package:gitvault/data/repositories/device_registry_store.dart';
@@ -497,6 +499,170 @@ void main() {
     expect(restoredEntries, hasLength(1));
     expect(restoredEntries.single.title, 'Example Gmail');
     expect(restoreUploadPaths, isEmpty);
+  });
+
+  test('encrypted media sync restores a note on a second device', () async {
+    final cryptoManager = CryptoManager();
+    final rootKey = cryptoManager.generateRandomKey();
+    final githubService = _MemoryGitHubService({});
+
+    final setupKeyStorage = KeyStorage();
+    await setupKeyStorage.initialize();
+    await setupKeyStorage.storeRootKey(rootKey);
+    await setupKeyStorage.storeDeviceId('media-setup-device');
+    await setupKeyStorage.storeLocalDeviceName('Media Setup Device');
+    await setupKeyStorage.storeDeviceRegistrationMethod(
+      SyncEngine.deviceRegistrationMethodSetup,
+    );
+
+    final setupVault = VaultRepository(
+      cryptoManager: cryptoManager,
+      keyStorage: setupKeyStorage,
+    );
+    final setupNotes = NotesRepository(
+      cryptoManager: cryptoManager,
+      keyStorage: setupKeyStorage,
+    );
+    final setupSsh = SshRepository(
+      cryptoManager: cryptoManager,
+      keyStorage: setupKeyStorage,
+    );
+    final setupEngine = SyncEngine(
+      vaultRepository: setupVault,
+      notesRepository: setupNotes,
+      sshRepository: setupSsh,
+      githubService: githubService,
+      cryptoManager: cryptoManager,
+      keyStorage: setupKeyStorage,
+    );
+    await setupEngine.initialize();
+
+    final createdAt = DateTime.utc(2026, 12, 29, 12);
+    final imageBytes = <int>[1, 3, 5, 7, 9];
+    final drawingBytes = <int>[2, 4, 6, 8, 10];
+    final voiceBytes = <int>[11, 13, 15, 17];
+    final image = NoteMediaAttachment(
+      id: 'synced-image',
+      name: 'photo.png',
+      mimeType: 'image/png',
+      kind: 'image',
+      createdAt: createdAt,
+      base64Data: base64Encode(imageBytes),
+      recognizedText: 'Private photo text',
+      ocrProcessed: true,
+    );
+    final drawing = NoteMediaAttachment(
+      id: 'synced-drawing',
+      name: 'drawing.png',
+      mimeType: 'image/png',
+      kind: 'drawing',
+      createdAt: createdAt,
+      base64Data: base64Encode(drawingBytes),
+      drawingData: const NoteDrawingDocument(
+        backgroundAttachmentId: 'synced-image',
+        strokes: [
+          NoteDrawingStroke(
+            tool: NoteDrawingTool.pen,
+            colorValue: 0xFF1A73E8,
+            width: 4,
+            points: [
+              NoteDrawingPoint(x: 0.2, y: 0.3),
+              NoteDrawingPoint(x: 0.8, y: 0.7),
+            ],
+          ),
+        ],
+      ).encode(),
+    );
+    final voice = NoteMediaAttachment(
+      id: 'synced-voice',
+      name: 'voice.wav',
+      mimeType: 'audio/wav',
+      kind: 'voice',
+      createdAt: createdAt,
+      base64Data: base64Encode(voiceBytes),
+    );
+    const noteTitle = 'Private media note';
+    await setupNotes.createNote(
+      title: noteTitle,
+      content: '![photo](gitvault-attachment://synced-image)\n\n'
+          '![drawing](gitvault-attachment://synced-drawing)',
+      mediaAttachments: [image, drawing, voice]
+          .map((attachment) => attachment.encode())
+          .toList(),
+    );
+
+    final uploadResult = await setupEngine.sync();
+    expect(uploadResult.pushed, greaterThan(0));
+    final remoteNoteBytes = githubService.files.entries
+        .singleWhere(
+          (entry) => entry.key.startsWith('${Constants.dataFolder}/'),
+        )
+        .value;
+    final remoteNoteText = String.fromCharCodes(remoteNoteBytes);
+    expect(remoteNoteText, isNot(contains(noteTitle)));
+    expect(remoteNoteText, isNot(contains('Private photo text')));
+    expect(remoteNoteText, isNot(contains(base64Encode(imageBytes))));
+    expect(remoteNoteText, isNot(contains(base64Encode(drawingBytes))));
+    expect(remoteNoteText, isNot(contains(base64Encode(voiceBytes))));
+
+    await _resetHiveBoxes();
+
+    final restoredKeyStorage = KeyStorage();
+    await restoredKeyStorage.initialize();
+    await restoredKeyStorage.storeRootKey(rootKey);
+    await restoredKeyStorage.storeDeviceId('media-recovery-device');
+    await restoredKeyStorage.storeLocalDeviceName('Media Recovery Device');
+    await restoredKeyStorage.storeDeviceRegistrationMethod(
+      SyncEngine.deviceRegistrationMethodRecoveryTokenRotated,
+    );
+    final restoredVault = VaultRepository(
+      cryptoManager: cryptoManager,
+      keyStorage: restoredKeyStorage,
+    );
+    final restoredNotes = NotesRepository(
+      cryptoManager: cryptoManager,
+      keyStorage: restoredKeyStorage,
+    );
+    final restoredSsh = SshRepository(
+      cryptoManager: cryptoManager,
+      keyStorage: restoredKeyStorage,
+    );
+    final restoredEngine = SyncEngine(
+      vaultRepository: restoredVault,
+      notesRepository: restoredNotes,
+      sshRepository: restoredSsh,
+      githubService: githubService,
+      cryptoManager: cryptoManager,
+      keyStorage: restoredKeyStorage,
+    );
+    await restoredEngine.initialize();
+
+    final restoreResult = await restoredEngine.restoreFromGitHub();
+    final notes = await restoredNotes.getAllStoredNotes();
+    expect(restoreResult.pulled, 1);
+    expect(notes, hasLength(1));
+    expect(notes.single.title, noteTitle);
+    expect(notes.single.markdownContent, contains('synced-image'));
+    expect(notes.single.markdownContent, contains('synced-drawing'));
+
+    final attachments = notes.single.decodedMediaAttachments;
+    expect(attachments.map((attachment) => attachment.kind), [
+      'image',
+      'drawing',
+      'voice',
+    ]);
+    expect(attachments.map((attachment) => attachment.bytes), [
+      imageBytes,
+      drawingBytes,
+      voiceBytes,
+    ]);
+    expect(attachments.first.recognizedText, 'Private photo text');
+    expect(
+      NoteDrawingDocument.tryDecode(attachments[1].drawingData)
+          ?.backgroundAttachmentId,
+      image.id,
+    );
+    await restoredEngine.close();
   });
 
   test('revoking a trusted device removes it from trusted devices', () async {

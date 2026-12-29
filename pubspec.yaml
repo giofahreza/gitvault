@@ -26,11 +26,15 @@ dependencies:
   # To talk to GitHub API
   github: ^9.24.0
   http: ^1.1.0
+  # Optional Google Tasks and Calendar reminder publishing. OAuth tokens stay
+  # in the platform sign-in implementation and are never written to vault data.
+  google_sign_in: ^6.3.0
   mcp_dart: 2.3.0
   crypto: ^3.0.7
   path: ^1.9.0
   markdown: ^7.3.0
   yaml: ^3.1.3
+  archive: ^4.0.7
   intl: ^0.20.2
 
   # Local Database (Fast, encrypted NoSQL)
@@ -60,6 +64,8 @@ dependencies:
   xterm: ^4.0.0
   # For file picking (SSH private key import)
   file_picker: ^8.0.0
+  # Android camera capture for note image attachments
+  image_picker: ^1.0.7
   # Native Linux dialogs for Markdown note import/export
   file_selector: ^1.0.4
 
@@ -76,6 +82,7 @@ dependencies:
   device_info_plus: ^10.0.0
   # For persistent SSH notifications
   flutter_local_notifications: ^17.0.0
+  timezone: ^0.9.4
   # For wake locks (keep SSH alive)
   wakelock_plus: ^1.2.0
 
@@ -96,12 +103,18 @@ dependencies:
   window_manager: ^0.5.2
   tray_manager: ^0.5.3
   launch_at_startup: 0.3.1
+  record: ^6.2.1
+  audioplayers: ^6.6.0
+  flutter_ocr_native: ^0.3.8
+  ocr_flutter_web: ^1.0.2
 
 flutter:
   uses-material-design: true
   assets:
     - assets/icon/gitvault_launcher.png
 dev_dependencies:
+  integration_test:
+    sdk: flutter
   flutter_test:
     sdk: flutter
   build_runner: ^2.4.6

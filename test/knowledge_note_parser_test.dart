@@ -45,6 +45,101 @@ Decision accepted. ^decision-1
     );
   });
 
+  test('parses task rows and toggles only the selected checkbox', () {
+    const source = '''Intro paragraph
+
+- [ ] Open task
+  * [X] Nested task
+1. [ ] Numbered task
+
+```md
+- [ ] Code sample
+```
+''';
+
+    final parsed = parser.parse(source);
+
+    expect(parsed.tasks.map((task) => task.text), [
+      'Open task',
+      'Nested task',
+      'Numbered task',
+    ]);
+    expect(parsed.tasks.map((task) => task.isChecked), [false, true, false]);
+    expect(parsed.taskCount, 3);
+    expect(parsed.completedTaskCount, 1);
+    expect(
+      parser.toggleTask(source, parsed.tasks.first),
+      source.replaceFirst('- [ ] Open task', '- [x] Open task'),
+    );
+    expect(parsed.nonTaskPlainText, contains('Intro paragraph'));
+    expect(parsed.nonTaskPlainText, contains('Code sample'));
+    expect(parsed.nonTaskPlainText, isNot(contains('Open task')));
+  });
+
+  test('task toggle rejects a stale task position', () {
+    const source = '- [ ] Open task';
+    final task = parser.parse(source).tasks.single;
+
+    expect(
+      () => parser.toggleTask('- [x] Other task', task),
+      throwsA(isA<KnowledgeParseException>()),
+    );
+  });
+
+  test('extracts underlined text without exposing Markdown tags', () {
+    final parsed = parser.parse('Keep this <u>important phrase</u> visible.');
+
+    expect(parsed.plainText, 'Keep this important phrase visible.');
+  });
+
+  test('reorders and indents task lines without changing surrounding text', () {
+    const source = 'Intro\n- [ ] First\n- [x] Second\n\nNotes after list\n';
+    final parsed = parser.parse(source);
+
+    final reordered = parser.reorderTask(
+      source,
+      parsed.tasks,
+      fromIndex: 0,
+      toIndex: 1,
+    );
+    expect(reordered, 'Intro\n- [x] Second\n- [ ] First\n\nNotes after list\n');
+
+    final firstTask = parser.parse(source).tasks.first;
+    final indented = parser.indentTask(source, firstTask, indent: true);
+    expect(
+        indented, 'Intro\n  - [ ] First\n- [x] Second\n\nNotes after list\n');
+    final nestedTask = parser.parse(indented).tasks.first;
+    expect(
+      parser.indentTask(indented, nestedTask, indent: false),
+      source,
+    );
+  });
+
+  test('moves checked items to the bottom of their own task list', () {
+    const source = '- [x] First\n- [ ] Second\n- [X] Third\n';
+    final parsed = parser.parse(source);
+
+    expect(
+      parser.moveCheckedTasksToBottom(source, parsed.tasks),
+      '- [ ] Second\n- [x] First\n- [X] Third\n',
+    );
+  });
+
+  test('inserts a task at the configured end of a task list', () {
+    const source = 'Intro\n- [ ] First\n- [x] Second\nAfter list\n';
+    final tasks = parser.parse(source).tasks;
+
+    expect(
+      parser.insertTask(source, tasks, atTop: true),
+      'Intro\n- [ ] \n- [ ] First\n- [x] Second\nAfter list\n',
+    );
+    expect(
+      parser.insertTask(source, tasks, atTop: false),
+      'Intro\n- [ ] First\n- [x] Second\n- [ ] \nAfter list\n',
+    );
+    expect(parser.insertTask('', const [], atTop: true), '- [ ] ');
+  });
+
   test('replaces only the selected heading section', () {
     const source = '''# First
 old
@@ -97,7 +192,9 @@ keep
     expect(backlinks.map((item) => item.source.uuid), ['linked', 'mentioned']);
     expect(backlinks.last.isUnlinkedMention, isTrue);
     expect(
-        index.resolveBlock('storage-decision').single.note.uuid, target.uuid,);
+      index.resolveBlock('storage-decision').single.note.uuid,
+      target.uuid,
+    );
     expect(index.graphEdges.single.sourceId, linked.uuid);
   });
 

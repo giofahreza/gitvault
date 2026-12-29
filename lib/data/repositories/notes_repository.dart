@@ -17,6 +17,9 @@ class JournalNoteResult {
 
 /// Repository for managing encrypted notes (separate from vault entries)
 class NotesRepository {
+  static const _labelCatalogUuid = '__gitvault_label_catalog_v1__';
+  static const maximumLabelCount = 50;
+  static const trashRetentionPeriod = Duration(days: 7);
   // All repository instances in the foreground isolate share the same Hive
   // box. Serializing mutations prevents an older encryption/write operation
   // from finishing after a newer one and replacing it.
@@ -28,6 +31,7 @@ class NotesRepository {
 
   late Box<String> _notesBox;
   bool _isInitialized = false;
+  bool _hasPurgedExpiredTrash = false;
   Future<void>? _initializeFuture;
 
   NotesRepository({
@@ -38,14 +42,24 @@ class NotesRepository {
 
   /// Initialize the notes storage
   Future<void> initialize() async {
-    if (_isInitialized) return;
+    if (!_isInitialized) {
+      _initializeFuture ??= _openNotesBox();
+      try {
+        await _initializeFuture;
+      } catch (_) {
+        _initializeFuture = null;
+        rethrow;
+      }
+    }
 
-    _initializeFuture ??= _openNotesBox();
-    try {
-      await _initializeFuture;
-    } catch (_) {
-      _initializeFuture = null;
-      rethrow;
+    if (!_hasPurgedExpiredTrash) {
+      _hasPurgedExpiredTrash = true;
+      try {
+        await purgeExpiredTrash();
+      } catch (_) {
+        _hasPurgedExpiredTrash = false;
+        rethrow;
+      }
     }
   }
 
@@ -60,33 +74,50 @@ class NotesRepository {
     required String content,
     int formatVersion = 2,
     NoteColor color = NoteColor.white,
+    NoteBackground background = NoteBackground.none,
     bool isPinned = false,
     List<String> tags = const [],
     List<String> aliases = const [],
     bool isChecklist = false,
     List<ChecklistItem> checklistItems = const [],
+    bool checklistNewItemsAtTop = false,
+    bool moveCheckedItemsToBottom = false,
     DateTime? journalDate,
+    DateTime? reminderAt,
+    String reminderRecurrence = 'none',
+    List<String> mediaAttachments = const [],
+    bool isArchived = false,
+    DateTime? createdAt,
+    DateTime? modifiedAt,
+    int? sortOrder,
     bool isTemplate = false,
     void Function()? beforeCommit,
   }) async {
     final now = DateTime.now();
-    final nextSortOrder = await _getNextSortOrder();
+    final nextSortOrder = sortOrder ?? await _getNextSortOrder();
     final note = Note(
       uuid: _uuid.v4(),
       title: title,
       content: content,
       formatVersion: formatVersion,
       color: color,
+      background: background,
       isPinned: isPinned,
       tags: tags,
       aliases: aliases,
       isChecklist: isChecklist,
       checklistItems: checklistItems,
+      checklistNewItemsAtTop: checklistNewItemsAtTop,
+      moveCheckedItemsToBottom: moveCheckedItemsToBottom,
       journalDate: journalDate == null ? null : journalDay(journalDate),
+      reminderAt: reminderAt,
+      reminderRecurrence: reminderRecurrence,
+      mediaAttachments: mediaAttachments,
       isTemplate: isTemplate,
+      isArchived: isArchived,
       sortOrder: nextSortOrder,
-      createdAt: now,
-      modifiedAt: now,
+      createdAt: createdAt ?? now,
+      modifiedAt: modifiedAt ?? createdAt ?? now,
     );
 
     await _saveNote(note, beforeCommit: beforeCommit);
@@ -94,10 +125,16 @@ class NotesRepository {
   }
 
   /// Update an existing note
-  Future<Note> updateNote(Note note) async {
-    final updated = note.copyWith(modifiedAt: DateTime.now());
-    await _saveNote(updated);
-    return updated;
+  Future<Note> updateNote(Note note) {
+    return _enqueueWrite(() async {
+      final current = await getNote(note.uuid);
+      final updated = _withTextHistory(
+        current,
+        note.copyWith(modifiedAt: DateTime.now()),
+      );
+      await _writeNote(updated);
+      return updated;
+    });
   }
 
   /// Update only when the stored note still has the version the caller read.
@@ -112,7 +149,10 @@ class NotesRepository {
           !current.modifiedAt.isAtSameMomentAs(expectedModifiedAt)) {
         return null;
       }
-      final updated = note.copyWith(modifiedAt: DateTime.now());
+      final updated = _withTextHistory(
+        current,
+        note.copyWith(modifiedAt: DateTime.now()),
+      );
       await _writeNote(updated, beforeCommit: beforeCommit);
       return updated;
     });
@@ -156,9 +196,113 @@ class NotesRepository {
     });
   }
 
+  /// Move a note to Trash while retaining its encrypted record for seven days.
+  Future<Note?> trashNote(String uuid, {DateTime? trashedAt}) {
+    if (!_isInitialized) {
+      throw StateError('NotesRepository not initialized');
+    }
+    return _enqueueWrite(() async {
+      final current = await getNote(uuid);
+      if (current == null || current.trashedAt != null) return current;
+
+      final now = DateTime.now();
+      final updated = current.copyWith(
+        trashedAt: (trashedAt ?? now).toUtc(),
+        modifiedAt: now,
+      );
+      await _writeNote(updated);
+      return updated;
+    });
+  }
+
+  /// Restore a note from Trash without changing whether it was archived.
+  Future<Note?> restoreFromTrash(String uuid) {
+    if (!_isInitialized) {
+      throw StateError('NotesRepository not initialized');
+    }
+    return _enqueueWrite(() async {
+      final current = await getNote(uuid);
+      if (current == null || current.trashedAt == null) return current;
+
+      final updated = current.copyWith(
+        trashedAt: null,
+        modifiedAt: DateTime.now(),
+      );
+      await _writeNote(updated);
+      return updated;
+    });
+  }
+
+  /// Permanently remove notes whose seven-day Trash window has elapsed.
+  Future<int> purgeExpiredTrash({DateTime? now}) async {
+    if (!_isInitialized) {
+      throw StateError('NotesRepository not initialized');
+    }
+    final cutoff = (now ?? DateTime.now()).subtract(trashRetentionPeriod);
+    final expired = (await getAllStoredNotes())
+        .where(
+          (note) => note.trashedAt != null && !note.trashedAt!.isAfter(cutoff),
+        )
+        .map((note) => note.uuid)
+        .toList();
+    for (final uuid in expired) {
+      await deleteNote(uuid, deletedAt: now);
+    }
+    return expired.length;
+  }
+
   /// Save a note (for sync engine)
   Future<void> saveNote(Note note) async {
     await _saveNote(note);
+  }
+
+  /// Merge OCR metadata into the current note without replacing newer edits.
+  Future<bool> saveRecognizedImageText(Note indexedNote) {
+    return _enqueueWrite(() async {
+      final current = await getNote(indexedNote.uuid);
+      if (current == null) return false;
+
+      final indexedAttachments = <String, NoteMediaAttachment>{};
+      for (final encoded in indexedNote.mediaAttachments) {
+        final attachment = NoteMediaAttachment.tryDecode(
+          encoded,
+          validateData: false,
+        );
+        if (attachment != null && attachment.ocrProcessed) {
+          indexedAttachments[attachment.id] = attachment;
+        }
+      }
+      if (indexedAttachments.isEmpty) return false;
+
+      var changed = false;
+      final mergedAttachments = current.mediaAttachments.map((encoded) {
+        final attachment = NoteMediaAttachment.tryDecode(
+          encoded,
+          validateData: false,
+        );
+        if (attachment == null || attachment.ocrProcessed) return encoded;
+        final indexed = indexedAttachments[attachment.id];
+        if (indexed == null || indexed.base64Data != attachment.base64Data) {
+          return encoded;
+        }
+        changed = true;
+        return attachment
+            .copyWith(
+              recognizedText: indexed.recognizedText,
+              ocrProcessed: true,
+            )
+            .encode();
+      }).toList();
+      if (!changed) return false;
+
+      await _writeNote(
+        current.copyWith(
+          mediaAttachments: mergedAttachments,
+          modifiedAt: DateTime.now(),
+        ),
+      );
+      return true;
+    });
   }
 
   /// Save a remotely synced note only if it is still newer when the write
@@ -174,9 +318,28 @@ class NotesRepository {
         return false;
       }
 
-      await _writeNote(note);
+      await _writeNote(_withTextHistory(local, note));
       return true;
     });
+  }
+
+  Note _withTextHistory(Note? current, Note next) {
+    if (current == null) return next;
+
+    final history = <String>{...current.textHistory, ...next.textHistory};
+    if (current.markdownContent != next.markdownContent) {
+      history.add(
+        NoteTextRevision(
+          savedAt: current.modifiedAt,
+          content: current.markdownContent,
+        ).encode(),
+      );
+    }
+    final revisions = history.toList();
+    if (revisions.length > 50) {
+      revisions.removeRange(0, revisions.length - 50);
+    }
+    return next.copyWith(textHistory: revisions);
   }
 
   /// Get a single note by UUID
@@ -211,8 +374,10 @@ class NotesRepository {
     final notes = await getAllStoredNotes();
 
     // Filter out archived notes
-    final activeNotes =
-        notes.where((note) => !note.isArchived && !note.isTemplate).toList();
+    final activeNotes = notes
+        .where((note) =>
+            !note.isArchived && !note.isTemplate && note.trashedAt == null)
+        .toList();
 
     // Sort: pinned first, then by sortOrder asc, then createdAt desc as tiebreaker
     activeNotes.sort((a, b) {
@@ -261,7 +426,10 @@ class NotesRepository {
     for (final uuid in _notesBox.keys) {
       try {
         final note = await getNote(uuid as String);
-        if (note != null && note.isArchived && !note.isTemplate) {
+        if (note != null &&
+            note.isArchived &&
+            !note.isTemplate &&
+            note.trashedAt == null) {
           notes.add(note);
         }
       } catch (e) {
@@ -270,6 +438,16 @@ class NotesRepository {
     }
 
     notes.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
+    return notes;
+  }
+
+  /// Get notes in Trash, ordered by most recently trashed.
+  Future<List<Note>> getTrashNotes() async {
+    await purgeExpiredTrash();
+    final notes = (await getAllStoredNotes())
+        .where((note) => note.trashedAt != null && !note.isTemplate)
+        .toList();
+    notes.sort((a, b) => b.trashedAt!.compareTo(a.trashedAt!));
     return notes;
   }
 
@@ -282,7 +460,8 @@ class NotesRepository {
     return allNotes.where((note) {
       return note.title.toLowerCase().contains(lowerQuery) ||
           note.content.toLowerCase().contains(lowerQuery) ||
-          note.tags.any((tag) => tag.toLowerCase().contains(lowerQuery));
+          note.tags.any((tag) => tag.toLowerCase().contains(lowerQuery)) ||
+          note.recognizedImageText.toLowerCase().contains(lowerQuery);
     }).toList();
   }
 
@@ -296,10 +475,134 @@ class NotesRepository {
     return tags.toList()..sort();
   }
 
+  Future<List<String>> getLabels() async {
+    await initialize();
+    final catalog = await getNote(_labelCatalogUuid);
+    final labels = <String>{};
+    if (catalog != null && catalog.content.isNotEmpty) {
+      final decoded = jsonDecode(catalog.content);
+      if (decoded is List) labels.addAll(decoded.whereType<String>());
+    }
+    for (final note in await getAllStoredNotes()) {
+      if (note.uuid != _labelCatalogUuid) labels.addAll(note.tags);
+    }
+    return labels.toList()
+      ..sort(
+          (left, right) => left.toLowerCase().compareTo(right.toLowerCase()));
+  }
+
+  Future<List<String>> createLabel(String value) async {
+    final label = _normalizeLabel(value);
+    final labels = await getLabels();
+    if (labels
+        .any((existing) => existing.toLowerCase() == label.toLowerCase())) {
+      throw StateError('label_already_exists');
+    }
+    if (labels.length >= maximumLabelCount) {
+      throw StateError('label_limit_reached');
+    }
+    final updated = [...labels, label]..sort();
+    await _saveLabelCatalog(updated);
+    return updated;
+  }
+
+  Future<List<String>> renameLabel(String oldValue, String newValue) async {
+    final oldLabel = _normalizeLabel(oldValue);
+    final newLabel = _normalizeLabel(newValue);
+    final labels = await getLabels();
+    final oldIndex = labels.indexWhere(
+      (label) => label.toLowerCase() == oldLabel.toLowerCase(),
+    );
+    if (oldIndex < 0) throw StateError('label_not_found');
+    if (labels.any((label) =>
+        label.toLowerCase() == newLabel.toLowerCase() &&
+        label.toLowerCase() != oldLabel.toLowerCase())) {
+      throw StateError('label_already_exists');
+    }
+
+    for (final note in await getAllStoredNotes()) {
+      if (note.uuid == _labelCatalogUuid ||
+          !note.tags
+              .any((tag) => tag.toLowerCase() == oldLabel.toLowerCase())) {
+        continue;
+      }
+      final tags = <String>[];
+      for (final tag in note.tags) {
+        final replacement =
+            tag.toLowerCase() == oldLabel.toLowerCase() ? newLabel : tag;
+        if (!tags.any((existing) =>
+            existing.toLowerCase() == replacement.toLowerCase())) {
+          tags.add(replacement);
+        }
+      }
+      await updateNote(note.copyWith(tags: tags));
+    }
+
+    labels[oldIndex] = newLabel;
+    labels.sort();
+    await _saveLabelCatalog(labels);
+    return labels;
+  }
+
+  Future<List<String>> deleteLabel(String value) async {
+    final label = _normalizeLabel(value);
+    final labels = await getLabels();
+    labels.removeWhere(
+        (existing) => existing.toLowerCase() == label.toLowerCase());
+    for (final note in await getAllStoredNotes()) {
+      if (note.uuid == _labelCatalogUuid ||
+          !note.tags.any((tag) => tag.toLowerCase() == label.toLowerCase())) {
+        continue;
+      }
+      await updateNote(
+        note.copyWith(
+          tags: note.tags
+              .where((tag) => tag.toLowerCase() != label.toLowerCase())
+              .toList(),
+        ),
+      );
+    }
+    await _saveLabelCatalog(labels);
+    return labels;
+  }
+
+  String _normalizeLabel(String value) {
+    final label = value.trim().replaceFirst(RegExp(r'^#'), '');
+    if (label.isEmpty || label.length > 80) {
+      throw ArgumentError.value(value, 'value', 'label must be 1–80 chars');
+    }
+    return label;
+  }
+
+  Future<void> _saveLabelCatalog(List<String> labels) async {
+    if (labels.length > maximumLabelCount) {
+      throw StateError('label_limit_reached');
+    }
+    await initialize();
+    final current = await getNote(_labelCatalogUuid);
+    final now = DateTime.now();
+    final catalog = (current ??
+            Note(
+              uuid: _labelCatalogUuid,
+              title: 'GitVault labels',
+              content: '[]',
+              formatVersion: 2,
+              isTemplate: true,
+              createdAt: now,
+              modifiedAt: now,
+            ))
+        .copyWith(
+      content: jsonEncode(labels),
+      modifiedAt: now,
+    );
+    await saveNote(catalog);
+  }
+
   /// Get reusable encrypted note templates.
   Future<List<Note>> getTemplates() async {
-    final templates =
-        (await getAllStoredNotes()).where((note) => note.isTemplate).toList();
+    final templates = (await getAllStoredNotes())
+        .where((note) => note.isTemplate && note.uuid != _labelCatalogUuid)
+        .toList();
     templates.sort((left, right) => left.title.compareTo(right.title));
     return templates;
   }

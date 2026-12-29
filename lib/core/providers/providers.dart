@@ -11,6 +11,8 @@ import '../services/autofill_service.dart';
 import '../services/ime_service.dart';
 import '../session/vault_session_controller.dart';
 import '../theme/theme_provider.dart';
+import '../services/note_reminder_service.dart';
+import '../services/google_reminder_sync_service.dart';
 import '../../data/repositories/vault_repository.dart';
 import '../notes/knowledge_index.dart';
 import '../../data/repositories/notes_repository.dart';
@@ -172,6 +174,52 @@ final archivedNotesProvider =
   return repo.getArchivedNotes();
 });
 
+/// Notes retained in Trash during their seven-day recovery window.
+final trashedNotesProvider =
+    FutureProvider.autoDispose<List<Note>>((ref) async {
+  final repo = ref.watch(notesRepositoryProvider);
+  await repo.initialize();
+  return repo.getTrashNotes();
+});
+
+/// Active and archived notes that have a reminder; Trash is excluded.
+final noteRemindersProvider =
+    FutureProvider.autoDispose<List<Note>>((ref) async {
+  final repo = ref.watch(notesRepositoryProvider);
+  await repo.initialize();
+  final notes = await repo.getAllStoredNotes();
+  final reminders = notes
+      .where((note) =>
+          !note.isTemplate && note.trashedAt == null && note.reminderAt != null)
+      .toList();
+  reminders.sort((a, b) => NoteReminderService.instance
+      .nextOccurrence(a.reminderAt!, a.reminderRecurrence)
+      .compareTo(
+        NoteReminderService.instance
+            .nextOccurrence(b.reminderAt!, b.reminderRecurrence),
+      ));
+  return reminders;
+});
+
+/// Optional, device-local Google Tasks and Calendar publisher for reminders.
+/// OAuth credentials stay inside the platform sign-in implementation; only
+/// opaque remote record links are held in KeyStorage.
+final googleReminderSyncServiceProvider =
+    Provider<GoogleReminderSyncService>((ref) {
+  return GoogleReminderSyncService(
+    auth: GoogleSignInReminderAuth(),
+    stateStore: KeyStorageGoogleReminderSyncStateStore(
+      ref.watch(keyStorageProvider),
+    ),
+  );
+});
+
+/// Refreshable token-free state for the optional Google reminder controls.
+final googleReminderConnectionProvider =
+    FutureProvider.autoDispose<GoogleReminderConnectionState>((ref) async {
+  return ref.watch(googleReminderSyncServiceProvider).connectionState();
+});
+
 /// Encrypted note templates, synchronized as hidden note records.
 final noteTemplatesProvider =
     FutureProvider.autoDispose<List<Note>>((ref) async {
@@ -180,13 +228,23 @@ final noteTemplatesProvider =
   return repo.getTemplates();
 });
 
+final noteLabelsProvider =
+    FutureProvider.autoDispose<List<String>>((ref) async {
+  final repo = ref.watch(notesRepositoryProvider);
+  await repo.initialize();
+  return repo.getLabels();
+});
+
 /// Derived knowledge graph. It lives only in memory and is rebuilt from
 /// decrypted notes after provider invalidation.
 final knowledgeIndexProvider =
     FutureProvider.autoDispose<KnowledgeIndex>((ref) async {
   final repo = ref.watch(notesRepositoryProvider);
   await repo.initialize();
-  return KnowledgeIndex.build(await repo.getAllStoredNotes());
+  final notes = await repo.getAllStoredNotes();
+  return KnowledgeIndex.build(
+    notes.where((note) => note.trashedAt == null).toList(),
+  );
 });
 
 /// Provider for SshRepository

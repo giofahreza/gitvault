@@ -73,6 +73,14 @@ android {
             }
         }
     }
+
+    packaging {
+        jniLibs {
+            // GitVault uses text recognition only; the OCR plugin's optional
+            // face detector is not part of the Notes feature.
+            excludes += "**/libface_detector_v2_jni.so"
+        }
+    }
 }
 
 flutter {
@@ -93,4 +101,6 @@ dependencies {
     // Fragment and AppCompat for BiometricPrompt
     implementation("androidx.fragment:fragment-ktx:1.6.2")
     implementation("androidx.appcompat:appcompat:1.6.1")
+    // On-device Latin OCR for searching text in note images.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

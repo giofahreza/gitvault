@@ -42,6 +42,11 @@ class KeyStorage {
       'gitvault_web_biometric_credential_id';
   static const String _webBiometricUserHandleKey =
       'gitvault_web_biometric_user_handle';
+  // This state contains a Google account identifier and opaque remote record
+  // IDs only. OAuth credentials remain in the platform sign-in provider and
+  // are never copied into Hive, encrypted vault records, or GitHub sync.
+  static const String _googleReminderSyncStateKey =
+      'gitvault_google_reminder_sync_state';
 
   /// Initialize the storage box
   Future<void> initialize() async {
@@ -435,6 +440,27 @@ class KeyStorage {
   Future<String?> getDeviceRegistrySnapshot() async {
     _ensureInitialized();
     return _box.get('${_deviceRegistryKey}_snapshot');
+  }
+
+  /// Stores device-local links for optional Google reminder publishing.
+  ///
+  /// [state] must not contain OAuth access or refresh tokens. It is not part
+  /// of the encrypted GitVault data repository and is intentionally not synced.
+  Future<void> storeGoogleReminderSyncState(String state) async {
+    _ensureInitialized();
+    await _box.put(_googleReminderSyncStateKey, state);
+  }
+
+  /// Retrieves device-local Google reminder mapping state.
+  Future<String?> getGoogleReminderSyncState() async {
+    _ensureInitialized();
+    return _box.get(_googleReminderSyncStateKey);
+  }
+
+  /// Removes device-local Google reminder mappings after disconnecting.
+  Future<void> clearGoogleReminderSyncState() async {
+    _ensureInitialized();
+    await _box.delete(_googleReminderSyncStateKey);
   }
 
   /// Wipes all stored keys (emergency)

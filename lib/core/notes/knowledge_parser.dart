@@ -46,23 +46,49 @@ class NoteBlock {
   });
 }
 
+class NoteTask {
+  final String text;
+  final bool isChecked;
+  final int lineStartOffset;
+  final int lineEndOffset;
+  final int checkboxOffset;
+  final int groupIndex;
+  final int indentLevel;
+  final String sourceLine;
+
+  const NoteTask({
+    required this.text,
+    required this.isChecked,
+    required this.lineStartOffset,
+    required this.lineEndOffset,
+    required this.checkboxOffset,
+    required this.groupIndex,
+    required this.indentLevel,
+    required this.sourceLine,
+  });
+}
+
 class ParsedKnowledgeNote {
   final List<WikiNoteLink> wikiLinks;
   final List<String> blockReferences;
   final List<NoteHeading> headings;
   final List<NoteBlock> blocks;
+  final List<NoteTask> tasks;
   final int taskCount;
   final int completedTaskCount;
   final String plainText;
+  final String nonTaskPlainText;
 
   const ParsedKnowledgeNote({
     required this.wikiLinks,
     required this.blockReferences,
     required this.headings,
     required this.blocks,
+    required this.tasks,
     required this.taskCount,
     required this.completedTaskCount,
     required this.plainText,
+    required this.nonTaskPlainText,
   });
 }
 
@@ -82,16 +108,208 @@ class KnowledgeNoteParser {
 
     final scan = _scanSource(source);
     final plainText = _extractPlainText(nodes);
+    final nonTaskPlainText = scan.tasks.isEmpty
+        ? plainText
+        : _extractPlainText(
+            md.Document(
+              extensionSet: md.ExtensionSet.gitHubFlavored,
+              inlineSyntaxes: knowledgeInlineSyntaxes(),
+            ).parse(_withoutTaskLines(source, scan.tasks)),
+          );
 
     return ParsedKnowledgeNote(
       wikiLinks: List.unmodifiable(collector.wikiLinks),
       blockReferences: List.unmodifiable(collector.blockReferences),
       headings: List.unmodifiable(scan.headings),
       blocks: List.unmodifiable(scan.blocks),
+      tasks: List.unmodifiable(scan.tasks),
       taskCount: scan.taskCount,
       completedTaskCount: scan.completedTaskCount,
       plainText: plainText,
+      nonTaskPlainText: nonTaskPlainText,
     );
+  }
+
+  String toggleTask(String source, NoteTask task) {
+    _validateTask(source, task);
+    final marker =
+        source.substring(task.checkboxOffset, task.checkboxOffset + 1);
+    return source.replaceRange(
+      task.checkboxOffset,
+      task.checkboxOffset + 1,
+      marker == ' ' ? 'x' : ' ',
+    );
+  }
+
+  String reorderTask(
+    String source,
+    List<NoteTask> tasks, {
+    required int fromIndex,
+    required int toIndex,
+  }) {
+    if (fromIndex < 0 ||
+        fromIndex >= tasks.length ||
+        toIndex < 0 ||
+        toIndex >= tasks.length) {
+      throw const KnowledgeParseException('task_not_found');
+    }
+    final fromTask = tasks[fromIndex];
+    final toTask = tasks[toIndex];
+    if (fromTask.groupIndex != toTask.groupIndex) {
+      throw const KnowledgeParseException('task_list_mismatch');
+    }
+    final group =
+        tasks.where((task) => task.groupIndex == fromTask.groupIndex).toList();
+    for (final task in group) {
+      _validateTask(source, task);
+    }
+    final fromLocalIndex = group.indexOf(fromTask);
+    final toLocalIndex = group.indexOf(toTask);
+    if (fromLocalIndex == toLocalIndex) return source;
+
+    final movedLines = group.map((task) => task.sourceLine).toList();
+    final moved = movedLines.removeAt(fromLocalIndex);
+    movedLines.insert(toLocalIndex, moved);
+    final first = group.first;
+    final last = group.last;
+    final region = source.substring(first.lineStartOffset, last.lineEndOffset);
+    final lineEnding = region.contains('\r\n') ? '\r\n' : '\n';
+    final hasTrailingNewline = region.endsWith('\n');
+    final replacement = '${movedLines.join(lineEnding)}'
+        '${hasTrailingNewline ? lineEnding : ''}';
+    return source.replaceRange(
+      first.lineStartOffset,
+      last.lineEndOffset,
+      replacement,
+    );
+  }
+
+  String indentTask(String source, NoteTask task, {required bool indent}) {
+    _validateTask(source, task);
+    final line = task.sourceLine;
+    final updatedLine = indent
+        ? '  $line'
+        : line.startsWith('\t')
+            ? line.substring(1)
+            : line.startsWith('  ')
+                ? line.substring(2)
+                : line;
+    if (updatedLine == line) return source;
+    final originalLine = source.substring(
+      task.lineStartOffset,
+      task.lineEndOffset,
+    );
+    final lineEnding = originalLine.endsWith('\r\n')
+        ? '\r\n'
+        : originalLine.endsWith('\n')
+            ? '\n'
+            : '';
+    return source.replaceRange(
+      task.lineStartOffset,
+      task.lineEndOffset,
+      '$updatedLine$lineEnding',
+    );
+  }
+
+  String insertTask(
+    String source,
+    List<NoteTask> tasks, {
+    required bool atTop,
+  }) {
+    if (tasks.isEmpty) {
+      if (atTop) {
+        return source.isEmpty ? '- [ ] ' : '- [ ] \n$source';
+      }
+      final separator = source.isEmpty || source.endsWith('\n') ? '' : '\n';
+      return '$source$separator- [ ] ';
+    }
+    final group = tasks
+        .where((task) => task.groupIndex == tasks.first.groupIndex)
+        .toList();
+    final first = group.first;
+    final last = group.last;
+    final region = source.substring(first.lineStartOffset, last.lineEndOffset);
+    final lineEnding = region.contains('\r\n') ? '\r\n' : '\n';
+    if (atTop) {
+      return source.replaceRange(
+        first.lineStartOffset,
+        first.lineStartOffset,
+        '- [ ] $lineEnding',
+      );
+    }
+    final hasTrailingNewline = region.endsWith('\n');
+    final insertion =
+        hasTrailingNewline ? '- [ ] $lineEnding' : '$lineEnding- [ ] ';
+    return source.replaceRange(
+        last.lineEndOffset, last.lineEndOffset, insertion);
+  }
+
+  String moveCheckedTasksToBottom(String source, List<NoteTask> tasks) {
+    final grouped = <int, List<NoteTask>>{};
+    for (final task in tasks) {
+      grouped.putIfAbsent(task.groupIndex, () => []).add(task);
+    }
+    final replacements = <({int start, int end, String text})>[];
+    for (final group in grouped.values) {
+      for (final task in group) {
+        _validateTask(source, task);
+      }
+      final ordered = [
+        ...group.where((task) => !task.isChecked),
+        ...group.where((task) => task.isChecked),
+      ];
+      if (List.generate(group.length, (index) => ordered[index] == group[index])
+          .every((samePosition) => samePosition)) {
+        continue;
+      }
+      final first = group.first;
+      final last = group.last;
+      final region =
+          source.substring(first.lineStartOffset, last.lineEndOffset);
+      final lineEnding = region.contains('\r\n') ? '\r\n' : '\n';
+      replacements.add((
+        start: first.lineStartOffset,
+        end: last.lineEndOffset,
+        text: '${ordered.map((task) => task.sourceLine).join(lineEnding)}'
+            '${region.endsWith('\n') ? lineEnding : ''}',
+      ));
+    }
+    replacements.sort((left, right) => right.start.compareTo(left.start));
+    var updated = source;
+    for (final replacement in replacements) {
+      updated = updated.replaceRange(
+        replacement.start,
+        replacement.end,
+        replacement.text,
+      );
+    }
+    return updated;
+  }
+
+  String withoutTaskLines(String source, List<NoteTask> tasks) =>
+      _withoutTaskLines(source, tasks);
+
+  void _validateTask(String source, NoteTask task) {
+    final offset = task.checkboxOffset;
+    if (offset < 0 ||
+        offset >= source.length ||
+        task.lineStartOffset < 0 ||
+        task.lineEndOffset > source.length) {
+      throw const KnowledgeParseException('task_not_found');
+    }
+    var lineEnd = task.lineEndOffset;
+    while (lineEnd > task.lineStartOffset &&
+        (source.codeUnitAt(lineEnd - 1) == 0x0a ||
+            source.codeUnitAt(lineEnd - 1) == 0x0d)) {
+      lineEnd--;
+    }
+    if (source.substring(task.lineStartOffset, lineEnd) != task.sourceLine) {
+      throw const KnowledgeParseException('task_changed');
+    }
+    final marker = source.substring(offset, offset + 1);
+    if (marker != ' ' && marker.toLowerCase() != 'x') {
+      throw const KnowledgeParseException('task_changed');
+    }
   }
 
   String replaceSection(
@@ -189,10 +407,11 @@ class KnowledgeNoteParser {
     final sourceLines = _sourceLines(source);
     final headingDrafts = <_HeadingDraft>[];
     final blocks = <NoteBlock>[];
-    var taskCount = 0;
-    var completedTaskCount = 0;
+    final tasks = <NoteTask>[];
     String? fenceCharacter;
     var fenceLength = 0;
+    var previousWasTask = false;
+    var currentTaskGroup = -1;
     _SourceLine? previousContentLine;
 
     final anchorCounts = <String, int>{};
@@ -205,11 +424,13 @@ class KnowledgeNoteParser {
           fenceCharacter = null;
           fenceLength = 0;
         }
+        previousWasTask = false;
         continue;
       }
       if (fence != null) {
         fenceCharacter = fence.group(1)![0];
         fenceLength = fence.group(1)!.length;
+        previousWasTask = false;
         continue;
       }
 
@@ -238,13 +459,32 @@ class KnowledgeNoteParser {
           ),
         );
         previousContentLine = null;
+        previousWasTask = false;
         continue;
       }
 
-      final task = RegExp(r'^\s*[-*+]\s+\[([ xX])\]\s+').firstMatch(line.text);
+      final task = RegExp(
+        r'^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])(?:[ \t]+(.*))?$',
+      ).firstMatch(line.text);
       if (task != null) {
-        taskCount++;
-        if (task.group(1)!.toLowerCase() == 'x') completedTaskCount++;
+        if (!previousWasTask) currentTaskGroup++;
+        tasks.add(
+          NoteTask(
+            text: (task.group(4) ?? '').trimRight(),
+            isChecked: task.group(2)!.toLowerCase() == 'x',
+            lineStartOffset: line.startOffset,
+            lineEndOffset: line.endOffset,
+            checkboxOffset:
+                line.startOffset + task.start + task.group(1)!.length,
+            groupIndex: currentTaskGroup,
+            indentLevel:
+                RegExp(r'^[ \t]*').firstMatch(line.text)!.group(0)!.length,
+            sourceLine: line.text,
+          ),
+        );
+        previousWasTask = true;
+      } else {
+        previousWasTask = false;
       }
 
       final anchor = RegExp(
@@ -299,9 +539,20 @@ class KnowledgeNoteParser {
     return _SourceScan(
       headings: headings,
       blocks: blocks,
-      taskCount: taskCount,
-      completedTaskCount: completedTaskCount,
+      tasks: tasks,
     );
+  }
+
+  String _withoutTaskLines(String source, List<NoteTask> tasks) {
+    final buffer = StringBuffer();
+    var offset = 0;
+    for (final task in tasks) {
+      if (task.lineStartOffset < offset) continue;
+      buffer.write(source.substring(offset, task.lineStartOffset));
+      offset = task.lineEndOffset;
+    }
+    buffer.write(source.substring(offset));
+    return buffer.toString();
   }
 
   List<_SourceLine> _sourceLines(String source) {
@@ -415,13 +666,15 @@ class _HeadingDraft {
 class _SourceScan {
   final List<NoteHeading> headings;
   final List<NoteBlock> blocks;
-  final int taskCount;
-  final int completedTaskCount;
+  final List<NoteTask> tasks;
 
   const _SourceScan({
     required this.headings,
     required this.blocks,
-    required this.taskCount,
-    required this.completedTaskCount,
+    required this.tasks,
   });
+
+  int get taskCount => tasks.length;
+
+  int get completedTaskCount => tasks.where((task) => task.isChecked).length;
 }

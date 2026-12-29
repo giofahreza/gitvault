@@ -6,6 +6,8 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../../core/notes/knowledge_index.dart';
 import '../../core/notes/knowledge_syntax.dart';
+import '../../data/models/note.dart';
+import 'note_voice_playback_control.dart';
 
 typedef WikiLinkTap = Future<void> Function(String target, String? heading);
 typedef BlockReferenceTap = Future<void> Function(String blockId);
@@ -17,6 +19,7 @@ class KnowledgeMarkdownView extends StatelessWidget {
   final WikiLinkTap onWikiLink;
   final BlockReferenceTap onBlockReference;
   final ExternalLinkTap onExternalLink;
+  final Map<String, NoteMediaAttachment> attachments;
   final Color textColor;
   final Color linkColor;
 
@@ -28,6 +31,7 @@ class KnowledgeMarkdownView extends StatelessWidget {
     required this.onExternalLink,
     required this.textColor,
     required this.linkColor,
+    this.attachments = const {},
     this.knowledgeIndex,
   });
 
@@ -75,29 +79,95 @@ class KnowledgeMarkdownView extends StatelessWidget {
           onTap: onBlockReference,
         ),
         blockAnchorElement: _BlockAnchorBuilder(color: textColor),
+        underlineElement: _UnderlineBuilder(),
       },
-      imageBuilder: (uri, title, alt) => Tooltip(
-        message: uri.toString(),
-        excludeFromSemantics: true,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.image_not_supported_outlined,
-              size: 16,
-              color: textColor,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              alt ?? 'Remote image blocked',
+      imageBuilder: (uri, title, alt) {
+        final attachment =
+            uri.scheme == 'gitvault-attachment' ? attachments[uri.host] : null;
+        if (attachment == null) {
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.image_not_supported_outlined,
+                size: 16,
+                color: textColor,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                alt ?? 'Unavailable image',
+                style: TextStyle(color: textColor),
+              ),
+            ],
+          );
+        }
+        if (attachment.mimeType.startsWith('audio/')) {
+          return NoteVoicePlaybackControl(attachment: attachment);
+        }
+        if (!attachment.mimeType.startsWith('image/')) {
+          return Text(
+            'Unsupported attachment: ${attachment.name}',
+            style: TextStyle(color: textColor),
+          );
+        }
+        final bytes = attachment.bytes;
+        final image = ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.medium,
+            cacheWidth: 1200,
+            errorBuilder: (context, error, stackTrace) => Text(
+              'Could not display ${alt ?? 'image'}',
               style: TextStyle(color: textColor),
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+        return GestureDetector(
+          onTap: () => showDialog<void>(
+            context: context,
+            builder: (dialogContext) => Dialog(
+              child: InteractiveViewer(
+                child: Image.memory(
+                  bytes,
+                  fit: BoxFit.contain,
+                  cacheWidth: 1800,
+                ),
+              ),
+            ),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * 0.8,
+              maxHeight: 420,
+            ),
+            child: image,
+          ),
+        );
+      },
       onTapLink: (text, href, title) {
         if (href != null) unawaited(onExternalLink(href));
       },
+    );
+  }
+}
+
+class _UnderlineBuilder extends MarkdownElementBuilder {
+  _UnderlineBuilder();
+
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    return Text(
+      element.textContent,
+      style: (parentStyle ?? preferredStyle ?? const TextStyle()).copyWith(
+        decoration: TextDecoration.underline,
+      ),
     );
   }
 }

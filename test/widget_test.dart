@@ -1,8 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 
@@ -10,12 +13,15 @@ import 'package:gitvault/core/auth/pin_auth.dart';
 import 'package:gitvault/core/crypto/crypto_manager.dart';
 import 'package:gitvault/core/crypto/key_storage.dart';
 import 'package:gitvault/core/notes/knowledge_index.dart';
+import 'package:gitvault/core/notes/note_drawing.dart';
 import 'package:gitvault/core/providers/providers.dart';
+import 'package:gitvault/core/services/note_ui_settings_store.dart';
 import 'package:gitvault/data/models/note.dart';
 import 'package:gitvault/data/models/vault_entry.dart';
 import 'package:gitvault/data/repositories/notes_repository.dart';
 import 'package:gitvault/features/notes/knowledge_graph_screen.dart';
 import 'package:gitvault/features/notes/note_editor_screen.dart';
+import 'package:gitvault/features/notes/note_labels_screen.dart';
 import 'package:gitvault/features/notes/notes_screen.dart';
 import 'package:gitvault/features/onboarding/onboarding_screen.dart';
 import 'package:gitvault/features/settings/settings_screen.dart';
@@ -35,7 +41,8 @@ void main() {
   });
 
   tearDownAll(() async {
-    await Hive.close();
+    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+    await binding.runAsync(Hive.close);
     hiveDirectory.deleteSync(recursive: true);
   });
 
@@ -106,6 +113,416 @@ void main() {
       expect(backlinks.onPressed, isNotNull);
     },
   );
+
+  testWidgets('note title and body hide the floating selection menu',
+      (WidgetTester tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    try {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            notesRepositoryProvider.overrideWithValue(
+              _RecordingNotesRepository(),
+            ),
+          ],
+          child: const MaterialApp(home: NoteEditorDialog()),
+        ),
+      );
+
+      final fields =
+          tester.widgetList<TextField>(find.byType(TextField)).toList();
+      expect(fields, hasLength(2));
+      expect(fields.every((field) => field.contextMenuBuilder != null), isTrue);
+      for (var index = 0; index < fields.length; index++) {
+        final fieldFinder = find.byType(TextField).at(index);
+        final controller = fields[index].controller!;
+        controller.text = 'Select this text';
+        await tester.showKeyboard(fieldFinder);
+        controller.selection =
+            TextSelection.collapsed(offset: controller.text.length);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pump();
+        expect(controller.selection.isCollapsed, isFalse);
+        expect(controller.selection.extentOffset, controller.text.length - 1);
+
+        final editableFinder = find.descendant(
+          of: fieldFinder,
+          matching: find.byType(EditableText),
+        );
+        final editable = tester.state<EditableTextState>(editableFinder);
+        final menu = fields[index].contextMenuBuilder!(
+          tester.element(fieldFinder),
+          editable,
+        );
+        expect(menu, isA<SizedBox>());
+        final emptyMenu = menu as SizedBox;
+        expect(emptyMenu.width, 0);
+        expect(emptyMenu.height, 0);
+        expect(editable.showToolbar(), isTrue);
+        await tester.pump();
+        expect(find.text('Copy'), findsNothing);
+      }
+    } finally {
+      debugDefaultTargetPlatformOverride = previousPlatform;
+    }
+  });
+
+  testWidgets(
+      'R-03 checklist preview reorders, indents, and applies placement settings',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final note = Note(
+      uuid: 'editor-tasks',
+      title: 'Packing list',
+      content: '- [ ] First task\n- [ ] Second task',
+      formatVersion: 2,
+      createdAt: now,
+      modifiedAt: now,
+    );
+    final repository = _RecordingNotesRepository([note]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: MaterialApp(home: NoteEditorDialog(note: note)),
+      ),
+    );
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Move item down').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Indent item').first);
+    await tester.pumpAndSettle();
+    expect(
+      repository.savedNote?.content,
+      '  - [ ] Second task\n- [ ] First task',
+    );
+
+    await tester.tap(find.widgetWithText(ListTile, 'Checklist settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch).at(0));
+    await tester.tap(find.byType(Switch).at(1));
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Unsaved changes · Save now'));
+    await tester.pumpAndSettle();
+
+    expect(
+      repository.savedNote?.content,
+      '  - [ ] Second task\n- [ ] First task',
+    );
+    expect(repository.savedNote?.checklistNewItemsAtTop, isTrue);
+    expect(repository.savedNote?.moveCheckedItemsToBottom, isTrue);
+
+    await tester.tap(find.byTooltip('Add checklist item'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pumpAndSettle();
+    expect(
+      repository.savedNote?.content,
+      '- [ ] \n  - [ ] Second task\n- [ ] First task',
+    );
+  });
+
+  testWidgets('R-03 converts an ordinary note into an interactive checklist',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final note = Note(
+      uuid: 'convert-checklist',
+      title: 'Packing list',
+      content: 'Passport\nPhone charger\n- Travel adapter',
+      formatVersion: 2,
+      createdAt: now,
+      modifiedAt: now,
+    );
+    final repository = _RecordingNotesRepository([note]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: MaterialApp(home: NoteEditorDialog(note: note)),
+      ),
+    );
+
+    await tester.tap(find.byTooltip('More note actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Convert to checklist'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(Checkbox), findsNWidgets(3));
+    expect(find.text('Passport'), findsOneWidget);
+    expect(find.text('Phone charger'), findsOneWidget);
+    expect(find.text('Travel adapter'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pumpAndSettle();
+    expect(
+      repository.savedNote?.content,
+      '- [ ] Passport\n- [ ] Phone charger\n- [ ] Travel adapter',
+    );
+  });
+
+  testWidgets('R-05 label manager creates a label from the empty state',
+      (WidgetTester tester) async {
+    final repository = _RecordingNotesRepository();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NoteLabelsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Create label'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Work');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Work'), findsOneWidget);
+    expect(find.text('1 of 50 labels'), findsOneWidget);
+    expect(repository.labels, contains('Work'));
+  });
+
+  testWidgets('R-05 label manager filters, renames, and deletes a label',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final note = _note('label-ui', 'Planning note', now).copyWith(
+      tags: const ['Work'],
+    );
+    final repository = _RecordingNotesRepository([note]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NoteLabelsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 note'), findsOneWidget);
+    await tester.tap(find.text('Work'));
+    await tester.pumpAndSettle();
+    expect(find.text('Planning note'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Label actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename label'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Projects');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Projects'), findsOneWidget);
+    expect(repository.notes['label-ui']?.tags, ['Projects']);
+
+    await tester.tap(find.byTooltip('Label actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete label'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Projects'), findsNothing);
+    expect(repository.notes['label-ui']?.tags, isEmpty);
+  });
+
+  testWidgets('R-05 bulk archive applies to every selected note',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final repository = _RecordingNotesRepository([
+      _note('bulk-archive-first', 'First note', now),
+      _note('bulk-archive-second', 'Second note', now),
+    ]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('First note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second note'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Archive selected notes'));
+    await tester.pumpAndSettle();
+    expect(repository.notes['bulk-archive-first']?.isArchived, isTrue);
+    expect(repository.notes['bulk-archive-second']?.isArchived, isTrue);
+  });
+
+  testWidgets('R-05 bulk delete moves every selected note to Trash',
+      (WidgetTester tester) async {
+    const widgetChannel = MethodChannel('com.giofahreza.gitvault/notes_widget');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      widgetChannel,
+      (_) async => null,
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(widgetChannel, null);
+    });
+    final now = DateTime.utc(2026, 8, 9);
+    final repository = _RecordingNotesRepository([
+      _note('bulk-trash-first', 'First note', now),
+      _note('bulk-trash-second', 'Second note', now),
+    ]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('First note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second note'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Move selected notes to Trash'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Move to Trash').last);
+    await tester.pumpAndSettle();
+    expect(repository.trashedUuids, ['bulk-trash-first', 'bulk-trash-second']);
+    expect(repository.notes['bulk-trash-first']?.trashedAt, isNotNull);
+    expect(repository.notes['bulk-trash-second']?.trashedAt, isNotNull);
+  });
+
+  testWidgets('R-09 editor undo and redo restore text edits',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final note = _note('history-editor', 'History', now).copyWith(
+      content: 'Before edit',
+      formatVersion: 2,
+    );
+    final repository = _RecordingNotesRepository([note]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: MaterialApp(home: NoteEditorDialog(note: note)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final bodyField = find.byType(TextField).at(1);
+    await tester.enterText(bodyField, 'After edit');
+    await tester.pump();
+    expect(tester.widget<TextField>(bodyField).controller?.text, 'After edit');
+
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pump();
+    expect(tester.widget<TextField>(bodyField).controller?.text, 'Before edit');
+
+    await tester.tap(find.byTooltip('Redo'));
+    await tester.pump();
+    expect(tester.widget<TextField>(bodyField).controller?.text, 'After edit');
+  });
+
+  testWidgets('R-09 text version history shows saved revisions and download',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final now = DateTime.utc(2026, 8, 9);
+    final note = _note('history-view', 'History', now).copyWith(
+      content: 'Current body',
+      textHistory: [
+        NoteTextRevision(
+          savedAt: now.subtract(const Duration(days: 1)),
+          content: 'Earlier body',
+        ).encode(),
+      ],
+    );
+    final repository = _RecordingNotesRepository([note]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: MaterialApp(home: NoteEditorDialog(note: note)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('More note actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Text version history'));
+    await tester.pumpAndSettle();
+    expect(find.text('Text version history'), findsOneWidget);
+    expect(find.text('Version 1'), findsOneWidget);
+    expect(find.text('Download history'), findsOneWidget);
+
+    await tester.tap(find.text('Version 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Earlier body'), findsOneWidget);
+  });
+
+  testWidgets('R-09 archive restore and Trash restore work from their screens',
+      (WidgetTester tester) async {
+    final now = DateTime.now();
+    final archived = _note('archive-restore', 'Archived note', now).copyWith(
+      isArchived: true,
+    );
+    final trashed = _note('trash-restore', 'Trashed note', now).copyWith(
+      trashedAt: now,
+    );
+    final repository = _RecordingNotesRepository([archived, trashed]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Archived notes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Archived Notes'), findsOneWidget);
+    expect(find.text('Archived note'), findsOneWidget);
+    await tester.tap(find.byTooltip('Unarchive'));
+    await tester.pumpAndSettle();
+    expect(repository.notes['archive-restore']?.isArchived, isFalse);
+
+    Navigator.of(tester.element(find.text('Archived Notes'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More note actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trash'));
+    await tester.pumpAndSettle();
+    expect(find.text('Trashed note'), findsOneWidget);
+    await tester.tap(find.text('Restore'));
+    await tester.pumpAndSettle();
+    expect(repository.notes['trash-restore']?.trashedAt, isNull);
+  });
 
   testWidgets(
     'note editor supports an immediate manual save',
@@ -306,6 +723,192 @@ void main() {
       expect(content.controller?.text, '**bold text**');
     },
   );
+
+  testWidgets(
+    'AC-004 drawing editor exposes tools, colors, width, and editing actions',
+    (WidgetTester tester) async {
+      final repository = _RecordingNotesRepository();
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            notesRepositoryProvider.overrideWithValue(repository),
+          ],
+          child: const MaterialApp(home: NoteEditorDialog()),
+        ),
+      );
+
+      await tester.tap(find.byTooltip('Create drawing'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pen'), findsOneWidget);
+      expect(find.text('Marker'), findsOneWidget);
+      expect(find.text('Highlighter'), findsOneWidget);
+      expect(find.text('Eraser'), findsOneWidget);
+      expect(find.bySemanticsLabel('Red drawing color'), findsOneWidget);
+      expect(find.text('Width'), findsOneWidget);
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.byTooltip('Undo stroke'), findsOneWidget);
+      expect(find.byTooltip('Clear drawing'), findsOneWidget);
+
+      await tester.tap(find.text('Eraser'));
+      await tester.pump();
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Eraser'))
+            .selected,
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets('R-08 drawing over an image preserves its source attachment',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.fuchsia;
+    final now = DateTime.utc(2026, 12, 29);
+    final image = NoteMediaAttachment(
+      id: 'drawing-source-image',
+      name: 'Photo.png',
+      mimeType: 'image/png',
+      kind: 'image',
+      createdAt: now,
+      base64Data: base64Encode(File('web/favicon.png').readAsBytesSync()),
+    );
+    final repository = _RecordingNotesRepository();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: MaterialApp(
+          home: NoteEditorDialog(
+            initialTitle: 'Photo note',
+            initialContent: '![Photo](gitvault-attachment://${image.id})',
+            initialMediaAttachments: [image.encode()],
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byTooltip('Draw on image'));
+    await tester.pumpAndSettle();
+    expect(find.text('Draw on an image'), findsOneWidget);
+
+    await tester.tap(find.text('Photo.png').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Draw on image'), findsOneWidget);
+    expect(find.byType(Image), findsWidgets);
+
+    final canvas = find.descendant(
+      of: find.byType(Dialog).last,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is GestureDetector && widget.onPanStart != null,
+      ),
+    );
+    await tester.drag(canvas, const Offset(90, 45));
+    await tester.tap(find.text('Save drawing'));
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Draw on image'), findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pumpAndSettle();
+
+    final saved = repository.savedNote;
+    expect(saved, isNotNull);
+    final drawing = saved!.decodedMediaAttachments.singleWhere(
+      (attachment) => attachment.kind == 'drawing',
+    );
+    final drawingDocument = NoteDrawingDocument.tryDecode(drawing.drawingData);
+    expect(drawingDocument?.backgroundAttachmentId, image.id);
+    expect(drawingDocument?.strokes, isNotEmpty);
+    expect(saved.markdownContent, contains(drawing.id));
+    expect(saved.markdownContent, isNot(contains(image.id)));
+    await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('AC-001 Android note editor exposes Take photo',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      final repository = _RecordingNotesRepository();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            notesRepositoryProvider.overrideWithValue(repository),
+          ],
+          child: const MaterialApp(home: NoteEditorDialog()),
+        ),
+      );
+
+      expect(find.byTooltip('Take photo'), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('AC-005 editable drawing attachments reopen stored strokes',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 12, 29);
+    final drawing = NoteMediaAttachment(
+      id: 'editable-drawing',
+      name: 'Drawing.png',
+      mimeType: 'image/png',
+      kind: 'drawing',
+      createdAt: now,
+      base64Data: base64Encode([1, 2, 3]),
+      drawingData: const NoteDrawingDocument(
+        strokes: [
+          NoteDrawingStroke(
+            tool: NoteDrawingTool.pen,
+            colorValue: 0xFF000000,
+            width: 4,
+            points: [NoteDrawingPoint(x: 0.25, y: 0.75)],
+          ),
+        ],
+      ).encode(),
+    );
+    final note = _note('editable-drawing', 'Editable drawing', now).copyWith(
+      mediaAttachments: [drawing.encode()],
+    );
+    final repository = _RecordingNotesRepository([note]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: MaterialApp(home: NoteEditorDialog(note: note)),
+      ),
+    );
+
+    await tester.tap(find.text('Drawing.png'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Drawing'), findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.ancestor(
+              of: find.descendant(
+                of: find.byType(Dialog),
+                matching: find.byIcon(Icons.undo),
+              ),
+              matching: find.byType(IconButton),
+            ),
+          )
+          .onPressed,
+      isNotNull,
+    );
+  });
 
   testWidgets(
     'editing a legacy checklist persists canonical Markdown',
@@ -910,6 +1513,664 @@ void main() {
     expect(find.bySemanticsLabel('Reorder note'), findsNWidgets(3));
   });
 
+  testWidgets('tapping a checklist item on a note card updates Markdown',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final note = Note(
+      uuid: 'tasks',
+      title: 'Tasks',
+      content: '- [ ] First task\n- [x] Completed task',
+      formatVersion: 2,
+      createdAt: now,
+      modifiedAt: now,
+    );
+    final repository = _RecordingNotesRepository([note]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<Checkbox>(find.byType(Checkbox).first).value, isFalse);
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pumpAndSettle();
+
+    expect(repository.savedNote?.content, contains('- [x] First task'));
+    expect(repository.savedNote?.content, contains('- [x] Completed task'));
+    expect(repository.savedNote?.isChecklist, isFalse);
+  });
+
+  testWidgets('notes quick capture starts a new checklist directly',
+      (WidgetTester tester) async {
+    final repository = _RecordingNotesRepository();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Take a note...'), findsOneWidget);
+    await tester.tap(find.byTooltip('New checklist'));
+    await tester.pumpAndSettle();
+
+    final fields =
+        tester.widgetList<TextField>(find.byType(TextField)).toList();
+    expect(fields.last.controller?.text, '- [ ] ');
+  });
+
+  testWidgets('R-01 Notes feed switches grid/list with responsive columns',
+      (WidgetTester tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    try {
+      final now = DateTime.utc(2026, 8, 9);
+      final repository = _RecordingNotesRepository([
+        _note('layout-first', 'First note', now),
+        _note('layout-second', 'Second note', now),
+      ]);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            notesRepositoryProvider.overrideWithValue(repository),
+          ],
+          child: const MaterialApp(home: NotesScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      var grid = tester.widget<MasonryGridView>(find.byType(MasonryGridView));
+      expect(
+        (grid.gridDelegate as SliverSimpleGridDelegateWithFixedCrossAxisCount)
+            .crossAxisCount,
+        1,
+      );
+      await tester.tap(find.byTooltip('List view'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReorderableListView), findsOneWidget);
+
+      await tester.binding.setSurfaceSize(const Size(600, 800));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Grid view'));
+      await tester.pumpAndSettle();
+      grid = tester.widget<MasonryGridView>(find.byType(MasonryGridView));
+      expect(
+        (grid.gridDelegate as SliverSimpleGridDelegateWithFixedCrossAxisCount)
+            .crossAxisCount,
+        2,
+      );
+
+      await tester.tap(find.byTooltip('List view'));
+      await tester.pumpAndSettle();
+      await tester.binding.setSurfaceSize(const Size(960, 800));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Grid view'));
+      await tester.pumpAndSettle();
+      grid = tester.widget<MasonryGridView>(find.byType(MasonryGridView));
+      expect(
+        (grid.gridDelegate as SliverSimpleGridDelegateWithFixedCrossAxisCount)
+            .crossAxisCount,
+        3,
+      );
+      expect(find.text('First note'), findsOneWidget);
+      expect(find.text('Second note'), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = previousPlatform;
+    }
+  });
+
+  testWidgets('R-06 note filters refine results by category and URL presence',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final repository = _RecordingNotesRepository([
+      Note(
+        uuid: 'reading',
+        title: 'Reading list',
+        content: 'A novel to read https://books.example.test',
+        formatVersion: 2,
+        createdAt: now,
+        modifiedAt: now,
+      ),
+      Note(
+        uuid: 'travel',
+        title: 'Trip ideas',
+        content: 'Hotel and flight planning',
+        formatVersion: 2,
+        createdAt: now,
+        modifiedAt: now,
+      ),
+    ]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Filter notes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>).at(1));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Books').last);
+    await tester.ensureVisible(find.text('Apply'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reading list'), findsOneWidget);
+    expect(find.text('Trip ideas'), findsNothing);
+
+    await tester.tap(find.byTooltip('Filter notes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>).at(1));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Any category').last);
+    final linkFilter = find.byType(DropdownButtonFormField<String>).at(3);
+    await tester.ensureVisible(linkFilter);
+    await tester.pumpAndSettle();
+    await tester.tap(linkFilter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Notes with a URL').last);
+    await tester.ensureVisible(find.text('Apply'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reading list'), findsOneWidget);
+    expect(find.text('Trip ideas'), findsNothing);
+  });
+
+  testWidgets(
+      'R-06 note filters cover type, music, travel, color, reminders, and content search',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final reading = _note('reading-filter', 'Reading list', now).copyWith(
+      content: 'A novel to read https://books.example.test',
+      color: NoteColor.yellow,
+    );
+    final travel = _note('travel-filter', 'Trip ideas', now).copyWith(
+      content: 'Hotel and flight planning',
+    );
+    final music = _note('music-filter', 'Music notes', now).copyWith(
+      content: 'Listen to this album again',
+      color: NoteColor.blue,
+      reminderAt: now.add(const Duration(days: 1)),
+    );
+    final checklist = _note('checklist-filter', 'Packing list', now).copyWith(
+      formatVersion: 2,
+      isChecklist: true,
+      checklistItems: const [ChecklistItem(text: 'Passport')],
+    );
+    final ocrAttachment = NoteMediaAttachment(
+      id: 'ocr-filter',
+      name: 'photo.png',
+      mimeType: 'image/png',
+      kind: 'image',
+      createdAt: now,
+      base64Data: base64Encode(File('web/favicon.png').readAsBytesSync()),
+      recognizedText: 'Quartz Orchard Market',
+      ocrProcessed: true,
+    );
+    final photo = _note('ocr-filter', 'Photo note', now).copyWith(
+      mediaAttachments: [ocrAttachment.encode()],
+    );
+    final repository = _RecordingNotesRepository(
+      [reading, travel, music, checklist, photo],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _selectNoteFilter(tester, 0, 'Checklists');
+    expect(find.text('Packing list'), findsOneWidget);
+    expect(find.text('Reading list'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 0, 'Text notes');
+    expect(find.text('Reading list'), findsOneWidget);
+    expect(find.text('Trip ideas'), findsOneWidget);
+    expect(find.text('Music notes'), findsOneWidget);
+    expect(find.text('Packing list'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 1, 'Music');
+    expect(find.text('Music notes'), findsOneWidget);
+    expect(find.text('Trip ideas'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 1, 'Travel');
+    expect(find.text('Trip ideas'), findsOneWidget);
+    expect(find.text('Music notes'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 2, 'Yellow');
+    expect(find.text('Reading list'), findsOneWidget);
+    expect(find.text('Music notes'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 4, 'Has a reminder');
+    expect(find.text('Music notes'), findsOneWidget);
+    expect(find.text('Reading list'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 4, 'No reminder');
+    expect(find.text('Reading list'), findsOneWidget);
+    expect(find.text('Trip ideas'), findsOneWidget);
+    expect(find.text('Music notes'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await tester.tap(find.byTooltip('Search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'album');
+    await tester.pumpAndSettle();
+    expect(find.text('Music notes'), findsOneWidget);
+    expect(find.text('Reading list'), findsNothing);
+
+    await tester.enterText(find.byType(TextField).first, 'Reading list');
+    await tester.pumpAndSettle();
+    expect(_noteTitle('Reading list'), findsOneWidget);
+    expect(_noteTitle('Music notes'), findsNothing);
+
+    await tester.enterText(find.byType(TextField).first, 'orchard');
+    await tester.pumpAndSettle();
+    expect(find.text('Photo note'), findsOneWidget);
+    expect(find.text('Reading list'), findsNothing);
+  });
+
+  testWidgets('R-06 note filters refine results by label and attached media',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final imageData = base64Encode(File('web/favicon.png').readAsBytesSync());
+    NoteMediaAttachment attachment({
+      required String id,
+      required String kind,
+      required String mimeType,
+    }) =>
+        NoteMediaAttachment(
+          id: id,
+          name: '$kind-$id',
+          mimeType: mimeType,
+          kind: kind,
+          createdAt: now,
+          base64Data: mimeType.startsWith('image/') ? imageData : 'AQID',
+        );
+
+    final repository = _RecordingNotesRepository([
+      _note('image-filter', 'Project photo', now).copyWith(
+        tags: const ['Work'],
+        mediaAttachments: [
+          attachment(id: 'image', kind: 'image', mimeType: 'image/png')
+              .encode(),
+        ],
+      ),
+      _note('drawing-filter', 'Sketch', now).copyWith(
+        tags: const ['Home'],
+        mediaAttachments: [
+          attachment(
+            id: 'drawing',
+            kind: 'drawing',
+            mimeType: 'image/png',
+          ).encode(),
+        ],
+      ),
+      _note('recording-filter', 'Meeting recording', now).copyWith(
+        tags: const ['Work'],
+        mediaAttachments: [
+          attachment(
+            id: 'recording',
+            kind: 'voice',
+            mimeType: 'audio/webm',
+          ).encode(),
+        ],
+      ),
+      _note('plain-filter', 'Plain note', now),
+    ]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _selectNoteFilter(tester, 5, 'Work');
+    expect(find.text('Project photo'), findsOneWidget);
+    expect(find.text('Meeting recording'), findsOneWidget);
+    expect(find.text('Sketch'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 6, 'Images');
+    expect(find.text('Project photo'), findsOneWidget);
+    expect(find.text('Sketch'), findsNothing);
+    expect(find.text('Meeting recording'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 6, 'Drawings');
+    expect(find.text('Sketch'), findsOneWidget);
+    expect(find.text('Project photo'), findsNothing);
+
+    await _resetNoteFilters(tester);
+    await _selectNoteFilter(tester, 6, 'Recordings');
+    expect(find.text('Meeting recording'), findsOneWidget);
+    expect(find.text('Project photo'), findsNothing);
+  });
+
+  testWidgets(
+      'Notes sort by custom order, created date, modified date, and persists reverse order',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(600, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final settings = _MemoryNoteUiSettingsStore({
+      'notes_grid_view': 'false',
+    });
+    const sortKey = 'notes_sort_mode';
+    const reverseKey = 'notes_sort_reverse';
+    final first = _note(
+      'custom-first',
+      'Custom first',
+      DateTime.utc(2026, 1, 1),
+    ).copyWith(sortOrder: 0);
+    final createdLatest = _note(
+      'created-latest',
+      'Created latest',
+      DateTime.utc(2026, 1, 3),
+    ).copyWith(sortOrder: 1, modifiedAt: DateTime.utc(2026, 1, 2));
+    final modifiedLatest = _note(
+      'modified-latest',
+      'Modified latest',
+      DateTime.utc(2026, 1, 2),
+    ).copyWith(sortOrder: 2, modifiedAt: DateTime.utc(2026, 1, 4));
+    final repository = _RecordingNotesRepository([
+      first,
+      createdLatest,
+      modifiedLatest,
+    ]);
+
+    Future<void> pumpNotes() async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            notesRepositoryProvider.overrideWithValue(repository),
+          ],
+          child: MaterialApp(home: NotesScreen(uiSettingsStore: settings)),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await pumpNotes();
+    expect(find.byType(ReorderableListView), findsOneWidget);
+    expect(
+      _noteTitlesInVisualOrder(
+        tester,
+        const ['Custom first', 'Created latest', 'Modified latest'],
+      ),
+      const ['Custom first', 'Created latest', 'Modified latest'],
+    );
+
+    await _selectNoteSort(tester, 'Date created');
+    expect(
+      _noteTitlesInVisualOrder(
+        tester,
+        const ['Custom first', 'Created latest', 'Modified latest'],
+      ),
+      const ['Created latest', 'Modified latest', 'Custom first'],
+    );
+    expect(find.bySemanticsLabel('Reorder note'), findsNothing);
+
+    await _selectNoteSort(tester, 'Date modified');
+    expect(
+      _noteTitlesInVisualOrder(
+        tester,
+        const ['Custom first', 'Created latest', 'Modified latest'],
+      ),
+      const ['Modified latest', 'Created latest', 'Custom first'],
+    );
+
+    await _openNoteSort(tester);
+    await tester.tap(find.widgetWithText(SwitchListTile, 'Reverse order'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply').last);
+    await tester.pumpAndSettle();
+    expect(settings.values[sortKey], 'modified');
+    expect(settings.values[reverseKey], 'true');
+    expect(
+      _noteTitlesInVisualOrder(
+        tester,
+        const ['Custom first', 'Created latest', 'Modified latest'],
+      ),
+      const ['Custom first', 'Created latest', 'Modified latest'],
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await pumpNotes();
+    expect(
+      _noteTitlesInVisualOrder(
+        tester,
+        const ['Custom first', 'Created latest', 'Modified latest'],
+      ),
+      const ['Custom first', 'Created latest', 'Modified latest'],
+    );
+  });
+
+  testWidgets('R-04/R-05 bulk label and color actions update the selection',
+      (WidgetTester tester) async {
+    final now = DateTime.utc(2026, 8, 9);
+    final first = _note('bulk-first', 'First note', now).copyWith(
+      tags: const ['Work'],
+    );
+    final second = _note('bulk-second', 'Second note', now);
+    final repository = _RecordingNotesRepository([first, second]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('First note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second note'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Apply label'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Work').last);
+    await tester.pumpAndSettle();
+    expect(repository.notes['bulk-first']?.tags, ['Work']);
+    expect(repository.notes['bulk-second']?.tags, ['Work']);
+
+    await tester.longPress(find.text('First note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Change color'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('yellow'));
+    await tester.pumpAndSettle();
+
+    expect(repository.notes['bulk-first']?.color, NoteColor.yellow);
+    expect(repository.notes['bulk-second']?.color, NoteColor.yellow);
+  });
+
+  testWidgets('R-14 keyboard shortcut help lists note and checklist actions',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(
+            _RecordingNotesRepository(),
+          ),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('More note actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Keyboard shortcuts'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Create a text note'), findsOneWidget);
+    expect(find.text('Create a checklist'), findsOneWidget);
+    expect(find.text('Move checklist item up or down'), findsOneWidget);
+    expect(find.text('Open Trash'), findsOneWidget);
+  });
+
+  testWidgets('R-14 shortcuts create notes, create checklists, and search',
+      (WidgetTester tester) async {
+    final repository = _RecordingNotesRepository();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Create note'), findsOneWidget);
+    await tester.tap(find.text('Blank note'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NoteEditorDialog), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.byType(NoteEditorDialog), findsOneWidget);
+    expect(
+      tester
+          .widgetList<TextField>(find.byType(TextField))
+          .last
+          .controller
+          ?.text,
+      '- [ ] ',
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close search'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+  });
+
+  testWidgets('R-14 shortcuts pin, archive, trash, and open destinations',
+      (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(600, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const widgetChannel = MethodChannel('com.giofahreza.gitvault/notes_widget');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      widgetChannel,
+      (_) async => null,
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(widgetChannel, null);
+    });
+    final now = DateTime.utc(2026, 8, 9);
+    final repository = _RecordingNotesRepository([
+      _note('shortcut-pin', 'Pin note', now),
+      _note('shortcut-archive', 'Archive note', now),
+      _note('shortcut-trash', 'Trash note', now),
+    ]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          notesRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: const MaterialApp(home: NotesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('Pin note'));
+    await _sendNotesShortcut(
+      tester,
+      LogicalKeyboardKey.keyP,
+      shift: true,
+    );
+    expect(repository.notes['shortcut-pin']?.isPinned, isTrue);
+
+    await tester.longPress(find.text('Archive note'));
+    await _sendNotesShortcut(
+      tester,
+      LogicalKeyboardKey.keyA,
+      shift: true,
+    );
+    expect(repository.notes['shortcut-archive']?.isArchived, isTrue);
+
+    await tester.longPress(find.text('Trash note'));
+    await _sendNotesShortcut(
+      tester,
+      LogicalKeyboardKey.delete,
+      shift: true,
+    );
+    await tester.tap(find.text('Move to Trash').last);
+    await tester.pumpAndSettle();
+    expect(repository.notes['shortcut-trash']?.trashedAt, isNotNull);
+
+    await _sendNotesShortcut(
+      tester,
+      LogicalKeyboardKey.keyA,
+      alt: true,
+    );
+    expect(find.text('Archived Notes'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Archived Notes'))).pop();
+    await tester.pumpAndSettle();
+
+    await _sendNotesShortcut(
+      tester,
+      LogicalKeyboardKey.keyT,
+      alt: true,
+    );
+    expect(find.text('Trash'), findsOneWidget);
+  });
+
   testWidgets('archiving a list note removes the dismissed row immediately',
       (WidgetTester tester) async {
     final now = DateTime.utc(2026, 8, 9);
@@ -1481,6 +2742,82 @@ Finder _semanticsWidgetWithLabel(String label) {
   );
 }
 
+Finder _noteTitle(String title) => find.byWidgetPredicate(
+      (widget) => widget is Text && widget.data == title,
+      description: 'note title "$title"',
+    );
+
+Future<void> _selectNoteFilter(
+  WidgetTester tester,
+  int fieldIndex,
+  String option,
+) async {
+  await tester.tap(find.byTooltip('Filter notes'));
+  await tester.pumpAndSettle();
+  final filter = find.byType(DropdownButtonFormField<String>).at(fieldIndex);
+  await tester.ensureVisible(filter);
+  await tester.pumpAndSettle();
+  await tester.tap(filter);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(option).last);
+  await tester.ensureVisible(find.text('Apply'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Apply'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _resetNoteFilters(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Filter notes'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Reset'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _selectNoteSort(WidgetTester tester, String option) async {
+  await _openNoteSort(tester);
+  await tester.tap(find.text(option).last);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Apply').last);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openNoteSort(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('More note actions'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Sort notes').last);
+  await tester.pumpAndSettle();
+}
+
+List<String> _noteTitlesInVisualOrder(
+  WidgetTester tester,
+  List<String> titles,
+) {
+  final order = [...titles];
+  order.sort(
+    (left, right) => tester
+        .getTopLeft(_noteTitle(left))
+        .dy
+        .compareTo(tester.getTopLeft(_noteTitle(right)).dy),
+  );
+  return order;
+}
+
+Future<void> _sendNotesShortcut(
+  WidgetTester tester,
+  LogicalKeyboardKey key, {
+  bool shift = false,
+  bool alt = false,
+}) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  if (alt) await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+  await tester.sendKeyEvent(key);
+  if (alt) await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+  if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pumpAndSettle();
+}
+
 Note _note(String uuid, String title, DateTime timestamp) {
   return Note(
     uuid: uuid,
@@ -1491,24 +2828,48 @@ Note _note(String uuid, String title, DateTime timestamp) {
   );
 }
 
+class _MemoryNoteUiSettingsStore implements NoteUiSettingsStore {
+  final Map<String, String> values;
+
+  _MemoryNoteUiSettingsStore([Map<String, String>? initialValues])
+      : values = Map<String, String>.from(initialValues ?? const {});
+
+  @override
+  Future<String?> read(String key) async => values[key];
+
+  @override
+  Future<void> writeAll(Map<String, String> updates) async {
+    values.addAll(updates);
+  }
+}
+
 class _RecordingNotesRepository extends NotesRepository {
   Note? savedNote;
   List<String>? reorderedUuids;
+  final List<String> trashedUuids = [];
   final Map<String, Note> notes;
+  final Set<String> labels = {};
 
   _RecordingNotesRepository([Iterable<Note> initialNotes = const []])
       : notes = {for (final note in initialNotes) note.uuid: note},
         super(
           cryptoManager: CryptoManager(),
           keyStorage: KeyStorage(),
-        );
+        ) {
+    for (final note in notes.values) {
+      labels.addAll(note.tags);
+    }
+  }
 
   @override
   Future<void> initialize() async {}
 
   @override
   Future<List<Note>> getAllNotes() async => notes.values
-      .where((note) => !note.isArchived && !note.isTemplate)
+      .where(
+        (note) =>
+            !note.isArchived && !note.isTemplate && note.trashedAt == null,
+      )
       .toList();
 
   @override
@@ -1519,19 +2880,108 @@ class _RecordingNotesRepository extends NotesRepository {
       notes.values.where((note) => note.isTemplate).toList();
 
   @override
+  Future<List<Note>> getArchivedNotes() async => notes.values
+      .where(
+        (note) => note.isArchived && !note.isTemplate && note.trashedAt == null,
+      )
+      .toList();
+
+  @override
+  Future<List<Note>> getTrashNotes() async => notes.values
+      .where((note) => note.trashedAt != null && !note.isTemplate)
+      .toList();
+
+  @override
+  Future<Note?> restoreFromTrash(String uuid) async {
+    final note = notes[uuid];
+    if (note == null) return null;
+    final restored = note.copyWith(trashedAt: null);
+    notes[uuid] = restored;
+    return restored;
+  }
+
+  @override
+  Future<List<String>> getLabels() async => labels.toList()
+    ..sort((left, right) => left.toLowerCase().compareTo(right.toLowerCase()));
+
+  @override
+  Future<List<String>> createLabel(String value) async {
+    if (labels.length >= NotesRepository.maximumLabelCount) {
+      throw StateError('label_limit_reached');
+    }
+    if (labels.any((label) => label.toLowerCase() == value.toLowerCase())) {
+      throw StateError('label_already_exists');
+    }
+    labels.add(value);
+    return getLabels();
+  }
+
+  @override
+  Future<List<String>> renameLabel(String oldValue, String newValue) async {
+    final existing = labels.firstWhere(
+      (label) => label.toLowerCase() == oldValue.toLowerCase(),
+    );
+    if (labels.any(
+      (label) =>
+          label.toLowerCase() == newValue.toLowerCase() &&
+          label.toLowerCase() != existing.toLowerCase(),
+    )) {
+      throw StateError('label_already_exists');
+    }
+    labels.remove(existing);
+    labels.add(newValue);
+    for (final note in notes.values.toList()) {
+      final tags = note.tags
+          .map(
+            (tag) =>
+                tag.toLowerCase() == existing.toLowerCase() ? newValue : tag,
+          )
+          .toList();
+      if (tags.join('\u0000') != note.tags.join('\u0000')) {
+        await updateNote(note.copyWith(tags: tags));
+      }
+    }
+    return getLabels();
+  }
+
+  @override
+  Future<List<String>> deleteLabel(String value) async {
+    labels.removeWhere((label) => label.toLowerCase() == value.toLowerCase());
+    for (final note in notes.values.toList()) {
+      final tags = note.tags
+          .where((tag) => tag.toLowerCase() != value.toLowerCase())
+          .toList();
+      if (tags.length != note.tags.length) {
+        await updateNote(note.copyWith(tags: tags));
+      }
+    }
+    return getLabels();
+  }
+
+  @override
   Future<Note> createNote({
     required String title,
     required String content,
     int formatVersion = 2,
     NoteColor color = NoteColor.white,
+    NoteBackground background = NoteBackground.none,
     bool isPinned = false,
     List<String> tags = const [],
     List<String> aliases = const [],
     bool isChecklist = false,
     List<ChecklistItem> checklistItems = const [],
+    bool checklistNewItemsAtTop = false,
+    bool moveCheckedItemsToBottom = false,
     DateTime? journalDate,
     bool isTemplate = false,
     void Function()? beforeCommit,
+    DateTime? reminderAt,
+    String reminderRecurrence = 'none',
+    List<String> mediaAttachments = const [],
+    bool isArchived = false,
+    DateTime? createdAt,
+    DateTime? modifiedAt,
+    int? sortOrder,
   }) async {
     final now = DateTime.now();
     final note = Note(
@@ -1540,15 +2990,23 @@ class _RecordingNotesRepository extends NotesRepository {
       content: content,
       formatVersion: formatVersion,
       color: color,
+      background: background,
       isPinned: isPinned,
       tags: tags,
       aliases: aliases,
       isChecklist: isChecklist,
       checklistItems: checklistItems,
+      checklistNewItemsAtTop: checklistNewItemsAtTop,
+      moveCheckedItemsToBottom: moveCheckedItemsToBottom,
       journalDate: journalDate,
+      reminderAt: reminderAt,
+      reminderRecurrence: reminderRecurrence,
+      mediaAttachments: mediaAttachments,
       isTemplate: isTemplate,
-      createdAt: now,
-      modifiedAt: now,
+      isArchived: isArchived,
+      sortOrder: sortOrder ?? 0,
+      createdAt: createdAt ?? now,
+      modifiedAt: modifiedAt ?? createdAt ?? now,
     );
     beforeCommit?.call();
     savedNote = note;
@@ -1573,7 +3031,25 @@ class _RecordingNotesRepository extends NotesRepository {
     if (current == null ||
         !current.modifiedAt.isAtSameMomentAs(expectedModifiedAt)) return null;
     beforeCommit?.call();
-    return updateNote(note);
+    if (note.trashedAt != null && current.trashedAt == null) {
+      trashedUuids.add(note.uuid);
+    }
+    final updated = note.copyWith(modifiedAt: DateTime.now());
+    savedNote = updated;
+    notes[updated.uuid] = updated;
+    return updated;
+  }
+
+  @override
+  Future<Note?> trashNote(String uuid, {DateTime? trashedAt}) async {
+    trashedUuids.add(uuid);
+    final note = notes[uuid];
+    if (note == null) return null;
+    final trashed = note.copyWith(
+      trashedAt: (trashedAt ?? DateTime.now()).toUtc(),
+    );
+    notes[uuid] = trashed;
+    return trashed;
   }
 
   @override

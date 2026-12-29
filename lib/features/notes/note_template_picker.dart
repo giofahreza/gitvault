@@ -11,6 +11,8 @@ class NoteCreationSeed {
   final List<String> tags;
   final List<String> aliases;
   final NoteColor color;
+  final NoteBackground background;
+  final List<String> mediaAttachments;
   final String sourceName;
 
   const NoteCreationSeed({
@@ -19,6 +21,8 @@ class NoteCreationSeed {
     required this.tags,
     required this.aliases,
     required this.color,
+    required this.background,
+    this.mediaAttachments = const [],
     required this.sourceName,
   });
 
@@ -32,6 +36,8 @@ class NoteCreationSeed {
       tags: template.tags,
       aliases: const [],
       color: NoteColor.white,
+      background: NoteBackground.none,
+      mediaAttachments: const [],
       sourceName: template.name,
     );
   }
@@ -43,6 +49,8 @@ class NoteCreationSeed {
       tags: template.tags,
       aliases: template.aliases,
       color: template.color,
+      background: template.background,
+      mediaAttachments: template.mediaAttachments,
       sourceName: template.title,
     );
   }

@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 import 'core/auth/biometric_auth.dart';
+import 'core/notes/note_capture_bridge.dart';
+import 'core/notes/note_widget_bridge.dart';
 import 'core/providers/providers.dart';
 import 'core/services/autofill_request_handler.dart';
 import 'core/services/background_sync_service.dart';
@@ -24,6 +26,7 @@ import 'features/vault/vault_screen.dart';
 import 'features/totp/totp_codes_page.dart';
 import 'features/ssh/ssh_screen.dart';
 import 'features/notes/notes_screen.dart';
+import 'features/notes/note_editor_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/autofill/autofill_select_screen.dart';
 import 'features/ai_apps/mcp_approval_host.dart';
@@ -308,8 +311,8 @@ class _StartupScreen extends StatelessWidget {
               Text(
                 'Opening GitVault',
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+                      fontWeight: FontWeight.w600,
+                    ),
               ),
               const SizedBox(height: 18),
               SizedBox(
@@ -1326,7 +1329,8 @@ class MainScreen extends ConsumerStatefulWidget {
   ConsumerState<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends ConsumerState<MainScreen> {
+class _MainScreenState extends ConsumerState<MainScreen>
+    with WidgetsBindingObserver {
   static const double _railBreakpoint = 720;
   static const double _extendedRailBreakpoint = 1100;
   static const double _compactNavigationLabelsBreakpoint = 400;
@@ -1335,6 +1339,13 @@ class _MainScreenState extends ConsumerState<MainScreen> {
   static const String _lastTabKey = 'last_tab_index';
 
   int _currentIndex = 0; // Default to Passwords tab
+  late final void Function() _stopBrowserCaptureListener;
+  final Set<String> _browserCapturesInProgress = {};
+  bool _externalNavigationReceived = false;
+  bool _isConsumingWidgetIntent = false;
+  bool _widgetIntentPollPending = false;
+  List<String>? _widgetCollectionNoteIds;
+  int _widgetNotesScreenRevision = 0;
 
   static const _destinations = [
     _AppDestination(icon: Icons.password, label: 'Passwords'),
@@ -1347,7 +1358,138 @@ class _MainScreenState extends ConsumerState<MainScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (kIsWeb && BrowserNoteWorkspaceRequest.shouldOpenNotes(Uri.base)) {
+      _currentIndex = 2;
+      _externalNavigationReceived = true;
+    }
+    NoteWidgetBridge.setActionReceivedHandler(_consumeWidgetIntent);
+    _stopBrowserCaptureListener =
+        NoteCaptureBridge.listen(_handleBrowserNoteCapture);
     unawaited(_loadLastTab());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_consumeWidgetIntent());
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    NoteWidgetBridge.setActionReceivedHandler(null);
+    _stopBrowserCaptureListener();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_consumeWidgetIntent());
+    }
+  }
+
+  Future<void> _consumeWidgetIntent() async {
+    if (!NoteWidgetBridge.isSupported) return;
+    if (_isConsumingWidgetIntent) {
+      _widgetIntentPollPending = true;
+      return;
+    }
+    _isConsumingWidgetIntent = true;
+    try {
+      final action = await NoteWidgetBridge.consumeAction();
+      if (action == null || !mounted) return;
+      _externalNavigationReceived = true;
+
+      switch (action.type) {
+        case NoteWidgetActionType.create:
+          await _openWidgetNoteEditor();
+          break;
+        case NoteWidgetActionType.note:
+          final uuid = action.noteUuid;
+          if (uuid != null) await _openWidgetNote(uuid);
+          break;
+        case NoteWidgetActionType.collection:
+          setState(() {
+            _currentIndex = 2;
+            _widgetCollectionNoteIds = action.noteUuids;
+            _widgetNotesScreenRevision++;
+          });
+          unawaited(_saveLastTab(2));
+          break;
+      }
+    } on PlatformException catch (error) {
+      debugPrint('[NotesWidget] Could not consume widget action: $error');
+    } on MissingPluginException {
+      // The widget channel exists only on Android.
+    } finally {
+      _isConsumingWidgetIntent = false;
+      if (_widgetIntentPollPending && mounted) {
+        _widgetIntentPollPending = false;
+        unawaited(_consumeWidgetIntent());
+      }
+    }
+  }
+
+  Future<void> _openWidgetNoteEditor() async {
+    setState(() {
+      _currentIndex = 2;
+      _widgetCollectionNoteIds = null;
+      _widgetNotesScreenRevision++;
+    });
+    unawaited(_saveLastTab(2));
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const NoteEditorDialog()),
+    );
+    ref.invalidate(notesProvider);
+  }
+
+  Future<void> _openBrowserBlankNoteEditor() async {
+    if (!mounted) return;
+    setState(() {
+      _currentIndex = 2;
+      _widgetCollectionNoteIds = null;
+      _widgetNotesScreenRevision++;
+    });
+    unawaited(_saveLastTab(2));
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const NoteEditorDialog()),
+    );
+    ref.invalidate(notesProvider);
+  }
+
+  Future<void> _openWidgetNote(String uuid) async {
+    setState(() {
+      _currentIndex = 2;
+      _widgetCollectionNoteIds = null;
+      _widgetNotesScreenRevision++;
+    });
+    unawaited(_saveLastTab(2));
+    try {
+      final repository = ref.read(notesRepositoryProvider);
+      await repository.initialize();
+      final note = await repository.getNote(uuid);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      if (note == null || note.trashedAt != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This note is no longer available')),
+        );
+        return;
+      }
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => NoteEditorDialog(note: note)),
+      );
+      ref.invalidate(notesProvider);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open note: $error')),
+        );
+      }
+    }
   }
 
   Future<void> _loadLastTab() async {
@@ -1356,6 +1498,7 @@ class _MainScreenState extends ConsumerState<MainScreen> {
     if (storedIndex == null ||
         storedIndex < 0 ||
         storedIndex >= _destinations.length ||
+        _externalNavigationReceived ||
         !mounted) {
       return;
     }
@@ -1365,8 +1508,80 @@ class _MainScreenState extends ConsumerState<MainScreen> {
 
   void _selectDestination(int index) {
     FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _currentIndex = index);
+    setState(() {
+      _currentIndex = index;
+      if (_widgetCollectionNoteIds != null) {
+        _widgetCollectionNoteIds = null;
+        _widgetNotesScreenRevision++;
+      }
+    });
     unawaited(_saveLastTab(index));
+  }
+
+  Future<void> _handleBrowserNoteCapture(BrowserNoteCapture capture) async {
+    if (!_browserCapturesInProgress.add(capture.id)) return;
+    try {
+      final settings = await Hive.openBox<String>(_uiSettingsBoxName);
+      final captureKey = 'notes_browser_capture_${capture.id}';
+      if (settings.get(captureKey) == 'done') return;
+
+      final captureData = capture.toNoteData();
+      if (captureData.opensBlankEditor) {
+        await settings.put(captureKey, 'done');
+        await _openBrowserBlankNoteEditor();
+        return;
+      }
+
+      final repository = ref.read(notesRepositoryProvider);
+      await repository.initialize();
+      await repository.createNote(
+        title: captureData.title,
+        content: captureData.content,
+        formatVersion: 2,
+        mediaAttachments: captureData.mediaAttachments,
+      );
+      await settings.put(captureKey, 'done');
+      final captureKeys = settings.keys
+          .whereType<String>()
+          .where((key) => key.startsWith('notes_browser_capture_'))
+          .toList();
+      if (captureKeys.length > 50) {
+        for (final oldKey in captureKeys.take(captureKeys.length - 50)) {
+          await settings.delete(oldKey);
+        }
+      }
+
+      _externalNavigationReceived = true;
+      ref.invalidate(notesProvider);
+      ref.invalidate(archivedNotesProvider);
+      ref.invalidate(trashedNotesProvider);
+      ref.invalidate(knowledgeIndexProvider);
+      ForegroundSyncService.scheduleSync(
+        reason: 'note captured from Chrome',
+        debounce: const Duration(seconds: 2),
+      );
+      if (!mounted) return;
+      setState(() => _currentIndex = 2);
+      unawaited(_saveLastTab(2));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            capture.image == null
+                ? 'Saved page content to Notes'
+                : 'Saved image to Notes',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save page to Notes: $error')),
+        );
+      }
+      rethrow;
+    } finally {
+      _browserCapturesInProgress.remove(capture.id);
+    }
   }
 
   Future<void> _saveLastTab(int index) async {
@@ -1379,7 +1594,10 @@ class _MainScreenState extends ConsumerState<MainScreen> {
     final screens = [
       const VaultScreen(),
       const TotpCodesPage(),
-      const NotesScreen(),
+      NotesScreen(
+        key: ValueKey(_widgetNotesScreenRevision),
+        initialCollectionNoteIds: _widgetCollectionNoteIds,
+      ),
       const SshScreen(),
       SettingsScreen(isActive: _currentIndex == 4),
     ];

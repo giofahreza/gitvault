@@ -3,15 +3,27 @@ import 'package:markdown/markdown.dart' as md;
 const wikiLinkElement = 'gitvault-wiki-link';
 const blockReferenceElement = 'gitvault-block-reference';
 const blockAnchorElement = 'gitvault-block-anchor';
+const underlineElement = 'gitvault-underline';
 
 List<md.InlineSyntax> knowledgeInlineSyntaxes() => <md.InlineSyntax>[
       // Custom syntaxes are evaluated before Markdown defaults. Parse code
       // spans first so knowledge syntax inside backticks remains literal.
       md.CodeSyntax(),
+      UnderlineSyntax(),
       WikiLinkSyntax(),
       BlockReferenceSyntax(),
       BlockAnchorSyntax(),
     ];
+
+class UnderlineSyntax extends md.InlineSyntax {
+  UnderlineSyntax() : super(r'<u>([^<\n]*)</u>', startCharacter: 0x3c);
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    parser.addNode(md.Element.text(underlineElement, match[1] ?? ''));
+    return true;
+  }
+}
 
 class WikiLinkSyntax extends md.InlineSyntax {
   WikiLinkSyntax()

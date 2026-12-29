@@ -6,3 +6,10 @@ class PickedMarkdownFile {
 
   const PickedMarkdownFile({required this.name, required this.bytes});
 }
+
+class PickedNoteBundle {
+  final String name;
+  final Uint8List bytes;
+
+  const PickedNoteBundle({required this.name, required this.bytes});
+}

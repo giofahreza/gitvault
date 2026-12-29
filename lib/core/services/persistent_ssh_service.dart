@@ -5,6 +5,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:hive/hive.dart';
 import 'package:xterm/xterm.dart';
+import 'package:timezone/timezone.dart' as tz;
 import '../../data/models/ssh_credential.dart';
 import 'ssh_connection_manager.dart';
 
@@ -50,11 +51,18 @@ class PersistentSshService {
       playSound: false,
       enableVibration: false,
     );
+    const noteReminderChannel = AndroidNotificationChannel(
+      'note_reminders',
+      'Note reminders',
+      description: 'Scheduled reminders for GitVault notes',
+      importance: Importance.high,
+    );
 
-    await _notifications
-        .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>()
-        ?.createNotificationChannel(channel);
+    final androidNotifications =
+        _notifications.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
+    await androidNotifications?.createNotificationChannel(channel);
+    await androidNotifications?.createNotificationChannel(noteReminderChannel);
 
     // Restore saved sessions
     await _restoreSessions();
@@ -205,6 +213,59 @@ class PersistentSshService {
       NotificationDetails(android: notification),
       payload: session.sessionId,
     );
+  }
+
+  Future<bool> requestNoteReminderPermission() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    if (!_initialized) await initialize();
+    return await _notifications
+            .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin>()
+            ?.requestNotificationsPermission() ??
+        false;
+  }
+
+  Future<List<PendingNotificationRequest>> pendingNotificationRequests() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return const [];
+    }
+    if (!_initialized) await initialize();
+    return _notifications.pendingNotificationRequests();
+  }
+
+  Future<void> scheduleNoteReminder({
+    required int notificationId,
+    required tz.TZDateTime scheduledAt,
+    DateTimeComponents? repeatAt,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (!_initialized) await initialize();
+    await _notifications.zonedSchedule(
+      notificationId,
+      'GitVault reminder',
+      'A note reminder is due.',
+      scheduledAt,
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          'note_reminders',
+          'Note reminders',
+          channelDescription: 'Scheduled reminders for GitVault notes',
+          importance: Importance.high,
+          priority: Priority.high,
+        ),
+      ),
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation:
+          UILocalNotificationDateInterpretation.absoluteTime,
+      matchDateTimeComponents: repeatAt,
+      payload: 'note-reminder',
+    );
+  }
+
+  Future<void> cancelNoteReminder(int notificationId) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (!_initialized) await initialize();
+    await _notifications.cancel(notificationId);
   }
 
   /// Handle notification tap

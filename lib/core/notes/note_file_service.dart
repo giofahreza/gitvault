@@ -10,9 +10,18 @@ class NoteFileService {
 
   Future<PickedMarkdownFile?> pickMarkdown() => platform.pickMarkdown();
 
+  Future<PickedNoteBundle?> pickGoogleKeepTakeout() =>
+      platform.pickGoogleKeepTakeout();
+
   Future<bool> saveMarkdown({
     required String suggestedName,
     required Uint8List bytes,
   }) =>
       platform.saveMarkdown(suggestedName: suggestedName, bytes: bytes);
+
+  Future<bool> saveNoteBundle({
+    required String suggestedName,
+    required Uint8List bytes,
+  }) =>
+      platform.saveNoteBundle(suggestedName: suggestedName, bytes: bytes);
 }

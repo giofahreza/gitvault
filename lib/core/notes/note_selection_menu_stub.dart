@@ -1,0 +1,3 @@
+void acquireNoteSelectionMenuSuppression() {}
+
+void releaseNoteSelectionMenuSuppression() {}
