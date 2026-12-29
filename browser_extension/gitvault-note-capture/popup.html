@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Save to GitVault</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="popup-page">
+    <main class="panel popup-panel">
+      <header class="popup-header">
+        <div class="brand-mark" aria-hidden="true">G</div>
+        <div>
+          <h1>GitVault Notes</h1>
+          <p class="muted">Capture a page or browse notes.</p>
+        </div>
+      </header>
+      <button id="save-selection" class="primary-button">Save selected text</button>
+      <button id="save-page" class="secondary-button">Save webpage</button>
+      <button id="new-blank-note" class="secondary-button">New blank note</button>
+      <button id="open-notes" class="secondary-button">Browse GitVault notes</button>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <button id="open-settings" class="text-button">GitVault settings</button>
+    </main>
+    <script src="capture.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

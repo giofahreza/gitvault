@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GitVault Note Capture settings</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="options-page">
+    <main class="panel options-panel">
+      <div class="brand-mark" aria-hidden="true">G</div>
+      <h1>GitVault Note Capture</h1>
+      <p class="muted">
+        Choose your GitVault web app. Captured page text is sent only to that
+        site when you save it. Docs and Slides access uses a short-lived tab
+        reference; note text stays in GitVault until you copy it.
+      </p>
+      <label for="gitvault-url">GitVault web app URL</label>
+      <input
+        id="gitvault-url"
+        type="url"
+        placeholder="https://vault.example.com"
+        autocomplete="url"
+        spellcheck="false"
+      />
+      <p class="fine-print">
+        You’ll be asked to allow this extension to use the GitVault URL you
+        enter for captures and the Notes workflow.
+      </p>
+      <button id="save-settings" class="primary-button">Save and allow site</button>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>
