@@ -236,7 +236,9 @@ permissions, supported transports, and the local OS-user trust boundary.
 
 Unsigned macOS builds can show a Gatekeeper warning. Linux builds require GTK
 3, AppIndicator, and Secret Service libraries supplied by the desktop
-distribution.
+distribution. Linux note image search also requires Tesseract and its English
+language data (`tesseract-ocr` and `tesseract-ocr-eng`). Building the Linux
+desktop app also requires `libtesseract-dev` and `libleptonica-dev`.
 
 ---
 

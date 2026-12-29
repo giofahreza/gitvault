@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 const ROOT = new URL("..", import.meta.url).pathname;
 const DOCS_ROOT = join(ROOT, "docs", "docs");
 const VERSION = "20260910-red";
-const SCREENSHOT_VERSION = "real-20260729";
+const SCREENSHOT_VERSION = "theme-red-20260910";
 const UPDATED = "July 29, 2026";
 
 const primaryGroups = [
@@ -329,7 +329,7 @@ const pages = [
 
       <figure class="docs-figure">
         <div class="docs-figure-frame">
-          <img src="/screenshots/passwords-list.png" alt="GitVault grouped password list" loading="lazy">
+          <img src="/screenshots/passwords-list-red.png" alt="GitVault grouped password list in the red dark theme" loading="lazy">
         </div>
         <figcaption>Groups keep the password list scannable on web and mobile.</figcaption>
       </figure>

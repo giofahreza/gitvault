@@ -231,7 +231,7 @@
           <thead><tr><th>Feature</th><th>Web app</th><th>Android APK</th><th>Desktop</th><th>Notes</th></tr></thead>
           <tbody>
             <tr><td>Passwords</td><td>Supported</td><td>Supported</td><td>Supported</td><td>Add, group, search, copy, edit, and delete entries.</td></tr>
-            <tr><td>Notes</td><td>Supported</td><td>Supported</td><td>Supported</td><td>Mobile uses a single-column list for readability.</td></tr>
+            <tr><td>Notes</td><td>Supported</td><td>Supported</td><td>Supported</td><td>Photo OCR is searchable; Linux desktop needs Tesseract and English language data.</td></tr>
             <tr><td>2FA live codes</td><td>Supported</td><td>Supported</td><td>Supported</td><td>Live TOTP codes and countdowns are available in the vault.</td></tr>
             <tr><td>TOTP import link</td><td>Supported</td><td>Supported</td><td>Supported</td><td>Paste otpauth links where QR scanning is unavailable.</td></tr>
             <tr><td>TOTP QR scan</td><td>Browser-dependent</td><td>Camera-dependent</td><td>Camera-dependent</td><td>Paste the secret when scanning is unavailable.</td></tr>
@@ -250,6 +250,7 @@
       <ul class="docs-list">
         <li><strong>PIN input</strong> Type the PIN with the physical keyboard. Mouse-only keypad entry is not required.</li>
         <li><strong>Biometric unlock</strong> Browser support depends on the device, browser, and secure context.</li>
+        <li><strong>Photo OCR</strong> Text recognition runs in the browser. The OCR engine and English model load from CDNs on first use; image bytes stay in the browser.</li>
         <li><strong>Version</strong> The web app version is filled from the current release tag after GitHub Pages deployment.</li>
       </ul>
 
@@ -265,7 +266,7 @@
         <li><strong>AI Apps</strong> Desktop can host the loopback MCP service for explicitly connected local AI applications.</li>
         <li><strong>Lock behavior</strong> Connected apps lose note access immediately when the vault locks.</li>
         <li><strong>Tray</strong> GitVault can stay available in the system tray; use Quit GitVault to stop the local MCP service.</li>
-        <li><strong>Distribution</strong> Desktop archives include the Flutter app and the Dart stdio bridge used by stdio-only MCP clients.</li>
+        <li><strong>Distribution</strong> Desktop archives include the Flutter app and the Dart stdio bridge used by stdio-only MCP clients. Linux image OCR uses the system Tesseract installation and English language data.</li>
       </ul>
 
       <h2>Unsupported or conditional behavior</h2>

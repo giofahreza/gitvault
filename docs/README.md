@@ -5,6 +5,7 @@ Detailed documentation lives here so the root README can stay focused on showcas
 ## Guides
 
 - [User Guide](user-guide.md) - single-file setup, GitHub sync, passwords, notes, Desktop AI Apps/MCP, 2FA, SSH credentials, connected devices, recovery, install/update, and troubleshooting.
+- [Notes and Google Keep comparison](notes-google-keep-comparison.md) - read-only feature research for Keep-style notes parity.
 
 Published docs are also exposed by the GitHub Pages site:
 
