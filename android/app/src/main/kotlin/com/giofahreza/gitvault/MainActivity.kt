@@ -1,9 +1,14 @@
 package com.giofahreza.gitvault
 
+import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.assist.AssistStructure
 import android.content.Intent
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.os.Bundle
 import android.provider.Settings
 import android.view.autofill.AutofillManager
@@ -16,16 +21,33 @@ import android.view.inputmethod.InputMethodManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.giofahreza.gitvault.ime.CredentialCacheManager
 import com.giofahreza.gitvault.ime.CredentialMetadata
 import com.google.gson.Gson
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import android.util.Log
+import java.io.File
+import java.util.UUID
 
 class MainActivity : FlutterFragmentActivity() {
+    private var notesWidgetMethodChannel: MethodChannel? = null
+
     companion object {
         private const val TAG = "MainActivity"
         private const val IME_CHANNEL = "com.giofahreza.gitvault/ime"
+        private const val NOTES_VOICE_CHANNEL = "com.giofahreza.gitvault/notes_voice"
+        private const val VOICE_PERMISSION_REQUEST_CODE = 8741
+        const val ACTION_CREATE_NOTE = "com.giofahreza.gitvault.CREATE_NOTE"
+        const val ACTION_OPEN_WIDGET_NOTE = "com.giofahreza.gitvault.OPEN_WIDGET_NOTE"
+        const val ACTION_OPEN_WIDGET_COLLECTION = "com.giofahreza.gitvault.OPEN_WIDGET_COLLECTION"
         const val ACTION_DECRYPT_FOR_IME = "com.giofahreza.gitvault.DECRYPT_FOR_IME"
+        const val EXTRA_NOTE_UUID = "gitvault_widget_note_uuid"
+        const val EXTRA_COLLECTION_IDS = "gitvault_widget_collection_ids"
         const val EXTRA_REQUEST_TOKEN = "ime_request_token"
         const val EXTRA_UUID = "ime_uuid"
         const val EXTRA_FIELD = "ime_field"
@@ -109,6 +131,12 @@ class MainActivity : FlutterFragmentActivity() {
     private val AUTOFILL_CHANNEL = "com.giofahreza.gitvault/autofill"
     private var autofillMethodChannel: MethodChannel? = null
     private var imeMethodChannel: MethodChannel? = null
+    private var voiceRecorder: MediaRecorder? = null
+    private var voiceRecordingFile: File? = null
+    private var voicePlayer: MediaPlayer? = null
+    private var voicePlaybackFile: File? = null
+    private var pendingVoicePlaybackResult: MethodChannel.Result? = null
+    private var pendingVoicePermissionResult: MethodChannel.Result? = null
 
     // Store autofill IDs when authentication is requested
     private var pendingUsernameId: AutofillId? = null
@@ -126,6 +154,157 @@ class MainActivity : FlutterFragmentActivity() {
         appContext = applicationContext
 
         credentialCacheManager = CredentialCacheManager(this)
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.giofahreza.gitvault/notes_ocr"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "recognizeImage" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.error("invalid_image", "Image bytes are empty", null)
+                    } else {
+                        recognizeImageText(bytes, result)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            NOTES_VOICE_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startRecording" -> startVoiceRecording(result)
+                "stopRecording" -> stopVoiceRecording(result)
+                "cancelRecording" -> {
+                    cancelVoiceRecording()
+                    result.success(null)
+                }
+                "play" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val mimeType = call.argument<String>("mimeType") ?: "audio/mp4"
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.error("invalid_audio", "Audio bytes are empty", null)
+                    } else {
+                        playVoice(bytes, mimeType, result)
+                    }
+                }
+                "stopPlayback" -> {
+                    stopVoicePlayback()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.giofahreza.gitvault/notes_reminder"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getLocalTimeZone" -> result.success(java.util.TimeZone.getDefault().id)
+                else -> result.notImplemented()
+            }
+        }
+
+        notesWidgetMethodChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.giofahreza.gitvault/notes_widget"
+        )
+        notesWidgetMethodChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "pinWidget" -> {
+                    val kind = call.argument<String>("kind")
+                    val payload = call.argument<String>("payload")
+                    if (kind !in setOf("single", "collection") || payload.isNullOrBlank()) {
+                        result.error("invalid_widget_payload", "Widget data is missing", null)
+                        return@setMethodCallHandler
+                    }
+                    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) {
+                        result.error(
+                            "pin_widget_unsupported",
+                            "Use the Android home-screen widget picker on this Android version",
+                            null
+                        )
+                        return@setMethodCallHandler
+                    }
+                    val provider = if (kind == "single") {
+                        NoteSingleWidgetProvider::class.java
+                    } else {
+                        NoteCollectionWidgetProvider::class.java
+                    }
+                    // requestPinAppWidget extras are for the launcher. Carry the encrypted
+                    // note snapshot through the success callback, which also receives the
+                    // newly assigned widget ID. A receiver can configure it without trying
+                    // to start an activity from the background.
+                    val callbackIntent = Intent(this, NoteWidgetPinReceiver::class.java).apply {
+                        putExtra(NoteWidgetPayloadStore.EXTRA_PAYLOAD, payload)
+                    }
+                    val successCallback = PendingIntent.getBroadcast(
+                        this,
+                        android.os.SystemClock.elapsedRealtime().toInt(),
+                        callbackIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                    )
+                    val requested = android.appwidget.AppWidgetManager.getInstance(this)
+                        .requestPinAppWidget(
+                            android.content.ComponentName(this, provider),
+                            null,
+                            successCallback,
+                        )
+                    result.success(requested)
+                }
+                "updateNote" -> {
+                    val uuid = call.argument<String>("uuid")
+                    if (uuid.isNullOrBlank()) {
+                        result.error("invalid_note_uuid", "Note id is missing", null)
+                        return@setMethodCallHandler
+                    }
+                    NoteWidgetPayloadStore.updateNote(
+                        this,
+                        HomeWidgetNote(
+                            uuid = uuid,
+                            title = call.argument<String>("title") ?: "",
+                            preview = call.argument<String>("preview") ?: "",
+                            color = call.argument<Int>("color") ?: 0xFFFFFFFF.toInt(),
+                        ),
+                        call.argument<Boolean>("available") ?: true
+                    )
+                    result.success(null)
+                }
+                "consumeWidgetAction" -> {
+                    val currentIntent = intent
+                    val action = when (currentIntent?.action) {
+                        ACTION_CREATE_NOTE -> mapOf("type" to "create")
+                        ACTION_OPEN_WIDGET_NOTE -> {
+                            val uuid = currentIntent.getStringExtra(EXTRA_NOTE_UUID)
+                            if (uuid.isNullOrBlank()) null else mapOf(
+                                "type" to "note",
+                                "uuid" to uuid
+                            )
+                        }
+                        ACTION_OPEN_WIDGET_COLLECTION -> mapOf(
+                            "type" to "collection",
+                            "ids" to currentIntent.getStringExtra(EXTRA_COLLECTION_IDS).orEmpty()
+                        )
+                        else -> null
+                    }
+                    if (action != null) setIntent(Intent(this, MainActivity::class.java))
+                    result.success(action)
+                }
+                "consumeQuickCapture" -> {
+                    val shouldCreateNote = intent?.action == ACTION_CREATE_NOTE
+                    if (shouldCreateNote) {
+                        setIntent(Intent(this, MainActivity::class.java))
+                    }
+                    result.success(shouldCreateNote)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         // Setup autofill channel
         autofillMethodChannel = MethodChannel(
@@ -248,6 +427,7 @@ class MainActivity : FlutterFragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE
         )
         super.onCreate(savedInstanceState)
+        purgeTemporaryVoiceFiles()
 
         // Check if this is an autofill authentication request
         if (intent?.getBooleanExtra("autofill_request", false) == true) {
@@ -269,11 +449,290 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    private fun recognizeImageText(bytes: ByteArray, result: MethodChannel.Result) {
+        Thread {
+            var bitmap: Bitmap? = null
+            var recognizer: TextRecognizer? = null
+            try {
+                val activeRecognizer =
+                    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                recognizer = activeRecognizer
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    runOnUiThread {
+                        activeRecognizer.close()
+                        result.error("invalid_image", "Could not decode image", null)
+                    }
+                    return@Thread
+                }
+
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, 2560)
+                }
+                bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                val decodedBitmap = bitmap
+                if (decodedBitmap == null) {
+                    runOnUiThread {
+                        activeRecognizer.close()
+                        result.error("invalid_image", "Could not decode image", null)
+                    }
+                    return@Thread
+                }
+
+                runOnUiThread {
+                    activeRecognizer.process(InputImage.fromBitmap(decodedBitmap, 0))
+                        .addOnSuccessListener { recognized ->
+                            result.success(recognized.text.take(50000))
+                            decodedBitmap.recycle()
+                            activeRecognizer.close()
+                        }
+                        .addOnFailureListener { error ->
+                            result.error("ocr_failed", error.message, null)
+                            decodedBitmap.recycle()
+                            activeRecognizer.close()
+                        }
+                }
+            } catch (error: Exception) {
+                bitmap?.recycle()
+                runOnUiThread {
+                    recognizer?.close()
+                    result.error("ocr_failed", error.message, null)
+                }
+            }
+        }.start()
+    }
+
+    private fun sampleSizeFor(width: Int, height: Int, maxDimension: Int): Int {
+        var sampleSize = 1
+        while (width / sampleSize > maxDimension || height / sampleSize > maxDimension) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
+
+    private fun startVoiceRecording(result: MethodChannel.Result) {
+        if (voiceRecorder != null) {
+            result.error("already_recording", "A voice note is already recording", null)
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (pendingVoicePermissionResult != null) {
+                result.error("permission_pending", "Microphone permission is pending", null)
+                return
+            }
+            pendingVoicePermissionResult = result
+            requestPermissions(
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                VOICE_PERMISSION_REQUEST_CODE
+            )
+            return
+        }
+        createVoiceRecorder(result)
+    }
+
+    private fun createVoiceRecorder(result: MethodChannel.Result) {
+        val output = File(cacheDir, "gitvault-voice-${UUID.randomUUID()}.m4a")
+        val recorder = MediaRecorder()
+        try {
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioSamplingRate(44100)
+            recorder.setAudioEncodingBitRate(96000)
+            recorder.setOutputFile(output.absolutePath)
+            recorder.setMaxFileSize(30L * 1024 * 1024)
+            recorder.prepare()
+            recorder.start()
+            voiceRecorder = recorder
+            voiceRecordingFile = output
+            result.success(null)
+        } catch (error: Exception) {
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+                // Release may fail if recorder setup never reached prepare.
+            }
+            output.delete()
+            result.error("recording_start_failed", error.message, null)
+        }
+    }
+
+    private fun stopVoiceRecording(result: MethodChannel.Result) {
+        val recorder = voiceRecorder
+        val output = voiceRecordingFile
+        if (recorder == null || output == null) {
+            result.error("not_recording", "No voice note is being recorded", null)
+            return
+        }
+        voiceRecorder = null
+        voiceRecordingFile = null
+        try {
+            try {
+                recorder.stop()
+            } catch (_: RuntimeException) {
+                // A recorder that reached its platform size limit may already be stopped.
+                if (!output.exists() || output.length() == 0L) {
+                    throw IllegalStateException("Recording ended before audio was captured")
+                }
+            }
+            val bytes = output.readBytes()
+            recorder.release()
+            output.delete()
+            if (bytes.isEmpty()) {
+                result.error("empty_recording", "No audio was recorded", null)
+            } else {
+                result.success(mapOf("bytes" to bytes, "mimeType" to "audio/mp4"))
+            }
+        } catch (error: Exception) {
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+                // It may already have been released above.
+            }
+            output.delete()
+            result.error("recording_stop_failed", error.message, null)
+        }
+    }
+
+    private fun cancelVoiceRecording() {
+        val recorder = voiceRecorder
+        val output = voiceRecordingFile
+        voiceRecorder = null
+        voiceRecordingFile = null
+        if (recorder != null) {
+            try {
+                recorder.stop()
+            } catch (_: Exception) {
+                // A cancelled or very short recording may not have valid samples.
+            }
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+                // The recorder may already have been released.
+            }
+        }
+        output?.delete()
+    }
+
+    private fun playVoice(bytes: ByteArray, mimeType: String, result: MethodChannel.Result) {
+        stopVoicePlayback()
+        val extension = when {
+            mimeType.contains("webm", ignoreCase = true) -> "webm"
+            mimeType.contains("ogg", ignoreCase = true) -> "ogg"
+            mimeType.contains("wav", ignoreCase = true) -> "wav"
+            else -> "m4a"
+        }
+        val output = File(cacheDir, "gitvault-play-${UUID.randomUUID()}.$extension")
+        val player = MediaPlayer()
+        try {
+            output.writeBytes(bytes)
+            voicePlayer = player
+            voicePlaybackFile = output
+            pendingVoicePlaybackResult = result
+            player.setOnCompletionListener { finishVoicePlayback() }
+            player.setOnErrorListener { _, what, extra ->
+                finishVoicePlayback(
+                    "audio_playback_failed",
+                    "Audio playback failed ($what/$extra)"
+                )
+                true
+            }
+            player.setOnPreparedListener { prepared ->
+                if (voicePlayer === prepared) prepared.start()
+            }
+            player.setDataSource(output.absolutePath)
+            player.prepareAsync()
+        } catch (error: Exception) {
+            try {
+                player.release()
+            } catch (_: Exception) {
+                // Release may fail if the source was not configured.
+            }
+            output.delete()
+            voicePlayer = null
+            voicePlaybackFile = null
+            pendingVoicePlaybackResult = null
+            result.error("audio_playback_failed", error.message, null)
+        }
+    }
+
+    private fun stopVoicePlayback() {
+        finishVoicePlayback()
+    }
+
+    private fun purgeTemporaryVoiceFiles() {
+        cacheDir.listFiles()
+            ?.filter {
+                it.name.startsWith("gitvault-voice-") ||
+                    it.name.startsWith("gitvault-play-")
+            }
+            ?.forEach { it.delete() }
+    }
+
+    private fun finishVoicePlayback(errorCode: String? = null, errorMessage: String? = null) {
+        val player = voicePlayer
+        voicePlayer = null
+        try {
+            player?.release()
+        } catch (_: Exception) {
+            // MediaPlayer may already be in an error state.
+        }
+        voicePlaybackFile?.delete()
+        voicePlaybackFile = null
+
+        val result = pendingVoicePlaybackResult
+        pendingVoicePlaybackResult = null
+        if (result != null) {
+            if (errorCode == null) result.success(null)
+            else result.error(errorCode, errorMessage, null)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != VOICE_PERMISSION_REQUEST_CODE) return
+
+        val result = pendingVoicePermissionResult ?: return
+        pendingVoicePermissionResult = null
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            createVoiceRecorder(result)
+        } else {
+            result.error("microphone_permission_denied", "Microphone permission was denied", null)
+        }
+    }
+
+    override fun onDestroy() {
+        cancelVoiceRecording()
+        stopVoicePlayback()
+        pendingVoicePermissionResult?.error(
+            "activity_destroyed",
+            "The app closed before recording could start",
+            null
+        )
+        pendingVoicePermissionResult = null
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (intent.action == ACTION_DECRYPT_FOR_IME) {
             Log.d(TAG, "onNewIntent: decrypt for IME request")
             processPendingIMEDecrypt()
+        } else if (intent.action in setOf(
+                ACTION_CREATE_NOTE,
+                ACTION_OPEN_WIDGET_NOTE,
+                ACTION_OPEN_WIDGET_COLLECTION,
+            )) {
+            notesWidgetMethodChannel?.invokeMethod("widgetActionReceived", null)
         }
     }
 
@@ -428,4 +887,5 @@ class MainActivity : FlutterFragmentActivity() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.showInputMethodPicker()
     }
+
 }
