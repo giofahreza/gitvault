@@ -54,7 +54,7 @@ dependencies:
   bip39: ^1.0.6
   # For hex encoding (used by BIP39)
   hex: ^0.2.0
-  # For opening URLs (giofahreza.com, GitHub)
+  # For opening URLs (thecode.id, GitHub)
   url_launcher: ^6.2.0
   # For reading app version/build metadata
   package_info_plus: ^9.0.0

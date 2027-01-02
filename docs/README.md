@@ -9,27 +9,27 @@ Detailed documentation lives here so the root README can stay focused on showcas
 
 Published docs are also exposed by the GitHub Pages site:
 
-- Landing page: `https://gitvault.giofahreza.com/`
-- Product docs: `https://gitvault.giofahreza.com/docs/`
-- Web app: `https://gitvault.giofahreza.com/app/`
+- Landing page: `https://thecode.id/gitvault/`
+- Product docs: `https://thecode.id/gitvault/docs/`
+- Web app: `https://thecode.id/gitvault/app/`
 
 ## Published Docs Map
 
-- Quick start: `https://gitvault.giofahreza.com/docs/quick-start/`
-- Platform support: `https://gitvault.giofahreza.com/docs/platform-support/`
-- GitHub sync: `https://gitvault.giofahreza.com/docs/github-sync/`
-- Sync behavior: `https://gitvault.giofahreza.com/docs/sync-behavior/`
-- Passwords: `https://gitvault.giofahreza.com/docs/passwords/`
-- Notes: `https://gitvault.giofahreza.com/docs/notes/`
-- AI Apps and MCP: `https://gitvault.giofahreza.com/docs/ai-apps/`
-- 2FA codes: `https://gitvault.giofahreza.com/docs/totp/`
-- TOTP import: `https://gitvault.giofahreza.com/docs/totp-import/`
-- SSH credentials: `https://gitvault.giofahreza.com/docs/ssh/`
-- Autofill and GitVault Keyboard: `https://gitvault.giofahreza.com/docs/autofill-keyboard/`
-- Security model: `https://gitvault.giofahreza.com/docs/security/`
-- Connected devices: `https://gitvault.giofahreza.com/docs/devices/`
-- Recovery flows: `https://gitvault.giofahreza.com/docs/recovery/`
-- Install and update: `https://gitvault.giofahreza.com/docs/install-update/`
-- Release verification: `https://gitvault.giofahreza.com/docs/release-verification/`
-- FAQ and common mistakes: `https://gitvault.giofahreza.com/docs/faq/`
-- Troubleshooting: `https://gitvault.giofahreza.com/docs/troubleshooting/`
+- Quick start: `https://thecode.id/gitvault/docs/quick-start/`
+- Platform support: `https://thecode.id/gitvault/docs/platform-support/`
+- GitHub sync: `https://thecode.id/gitvault/docs/github-sync/`
+- Sync behavior: `https://thecode.id/gitvault/docs/sync-behavior/`
+- Passwords: `https://thecode.id/gitvault/docs/passwords/`
+- Notes: `https://thecode.id/gitvault/docs/notes/`
+- AI Apps and MCP: `https://thecode.id/gitvault/docs/ai-apps/`
+- 2FA codes: `https://thecode.id/gitvault/docs/totp/`
+- TOTP import: `https://thecode.id/gitvault/docs/totp-import/`
+- SSH credentials: `https://thecode.id/gitvault/docs/ssh/`
+- Autofill and GitVault Keyboard: `https://thecode.id/gitvault/docs/autofill-keyboard/`
+- Security model: `https://thecode.id/gitvault/docs/security/`
+- Connected devices: `https://thecode.id/gitvault/docs/devices/`
+- Recovery flows: `https://thecode.id/gitvault/docs/recovery/`
+- Install and update: `https://thecode.id/gitvault/docs/install-update/`
+- Release verification: `https://thecode.id/gitvault/docs/release-verification/`
+- FAQ and common mistakes: `https://thecode.id/gitvault/docs/faq/`
+- Troubleshooting: `https://thecode.id/gitvault/docs/troubleshooting/`

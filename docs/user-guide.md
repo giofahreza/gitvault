@@ -20,7 +20,7 @@ Core vault features work on the web app, Android APK, and Desktop:
 
 ## Quick Start
 
-1. Open the web app at `https://gitvault.giofahreza.com/app/` or install the latest Android APK from GitHub Releases.
+1. Open the web app at `https://thecode.id/gitvault/app/` or install the latest Android APK from GitHub Releases.
 2. Create a new vault.
 3. Save the recovery phrase outside GitVault.
 4. Create a 4-6 digit PIN. On web, the PIN can be entered with the keyboard.
@@ -241,7 +241,7 @@ The old token proves access to existing vault storage. The new token proves curr
 
 ### Web
 
-Open `https://gitvault.giofahreza.com/app/`. The web app version is derived from the current release tag after GitHub Pages deployment.
+Open `https://thecode.id/gitvault/app/`. The web app version is derived from the current release tag after GitHub Pages deployment.
 
 ### Android
 

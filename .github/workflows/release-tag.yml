@@ -371,9 +371,21 @@ jobs:
           echo "RELEASE_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
           echo "GITVAULT_WEB_CACHE_REVISION=$GITHUB_SHA" >> "$GITHUB_ENV"
 
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Derive site address
+        run: |
+          # The base path is empty on a custom domain and "/gitvault" under the
+          # account's domain.
+          SITE_URL="${{ steps.pages.outputs.base_url }}"
+          echo "GITVAULT_SITE_URL=${SITE_URL/#http:/https:}" >> "$GITHUB_ENV"
+          echo "PAGES_BASE_PATH=${{ steps.pages.outputs.base_path }}" >> "$GITHUB_ENV"
+
       - name: Build Flutter web
         run: |
-          flutter build web --release --base-href "/app/" \
+          flutter build web --release --base-href "$PAGES_BASE_PATH/app/" \
             --pwa-strategy=none \
             --dart-define "GITVAULT_VERSION=$RELEASE_VERSION" \
             --dart-define "GITVAULT_BUILD_NUMBER=$RELEASE_BUILD_NUMBER"
@@ -396,6 +408,7 @@ jobs:
           rm -rf pages-dist
           mkdir -p pages-dist/app
           cp -R docs/. pages-dist/
+          node scripts/apply-pages-base.mjs pages-dist "$PAGES_BASE_PATH"
           cp -R build/web/. pages-dist/app/
           cat > pages-dist/app/version.json <<EOF
           {"app_name":"gitvault","version":"$RELEASE_VERSION","build_number":"$RELEASE_BUILD_NUMBER","package_name":"gitvault"}
@@ -425,7 +438,6 @@ jobs:
           });
           EOF
           touch pages-dist/.nojekyll
-          test -f pages-dist/CNAME
           test -f pages-dist/index.html
           test -f pages-dist/wiki.html
           test -f pages-dist/docs/index.html
@@ -453,14 +465,11 @@ jobs:
           test -f pages-dist/docs.css
           test -f pages-dist/docs.js
           test -f pages-dist/app/index.html
-          grep -q '<base href="/app/">' pages-dist/app/index.html
-          grep -q '<base href="/app/">' pages-dist/app/404.html
+          grep -q "<base href=\"$PAGES_BASE_PATH/app/\">" pages-dist/app/index.html
+          grep -q "<base href=\"$PAGES_BASE_PATH/app/\">" pages-dist/app/404.html
           grep -q "flutter_bootstrap.js?rev=$GITVAULT_WEB_CACHE_REVISION" pages-dist/app/index.html
           grep -q "main.dart.js?rev=$GITVAULT_WEB_CACHE_REVISION" pages-dist/app/flutter_bootstrap.js
           grep -q "\"version\":\"$RELEASE_VERSION\"" pages-dist/app/version.json
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

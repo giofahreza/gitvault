@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const DOCS_ROOT = join(ROOT, "docs", "docs");
+// Public address of the site. The deploy workflows pass the one GitHub Pages reports.
+const SITE_URL = (process.env.GITVAULT_SITE_URL || "https://thecode.id/gitvault").replace(/\/+$/, "");
 const VERSION = "20260910-red";
 const SCREENSHOT_VERSION = "theme-red-20260910";
 const UPDATED = "July 29, 2026";
@@ -958,7 +960,7 @@ GitVault</code></pre>
 
       <h2>Web app</h2>
       <ol class="docs-steps">
-        <li><span>1</span><div><strong>Open the app.</strong><p>Go to <a class="docs-inline-link" href="/app/">gitvault.giofahreza.com/app/</a>.</p></div></li>
+        <li><span>1</span><div><strong>Open the app.</strong><p>Go to <a class="docs-inline-link" href="/app/">${SITE_URL.replace(/^https?:\/\//, "")}/app/</a>.</p></div></li>
         <li><span>2</span><div><strong>Unlock or onboard.</strong><p>Existing browsers unlock locally. New browsers must create, link, or restore a vault.</p></div></li>
         <li><span>3</span><div><strong>Check Settings.</strong><p>The web version should match the latest deployed release tag after GitHub Pages updates.</p></div></li>
       </ol>
@@ -1582,7 +1584,7 @@ function categoryPage(category) {
   return layout({
     title: category.title,
     description: category.summary || categoryIntro(category.title),
-    canonical: `https://gitvault.giofahreza.com${categoryHref(category.slug)}`,
+    canonical: `${SITE_URL}${categoryHref(category.slug)}`,
     currentPath: categoryHref(category.slug),
     slug: `category-${category.slug}`,
     headingCategory: "Docs category",
@@ -1619,7 +1621,7 @@ write(
     title: "Documentation",
     description:
       "GitVault documentation for setup, GitHub sync, passwords, notes, AI Apps and MCP, 2FA codes, SSH credentials, devices, recovery, and troubleshooting.",
-    canonical: "https://gitvault.giofahreza.com/docs/",
+    canonical: `${SITE_URL}/docs/`,
     currentPath: "/docs/",
     articleClass: "docs-index-page",
     slug: "",
@@ -1635,7 +1637,7 @@ for (const page of pages) {
     layout({
       title: page.title,
       description: page.summary,
-      canonical: `https://gitvault.giofahreza.com${pageHref(page.slug)}`,
+      canonical: `${SITE_URL}${pageHref(page.slug)}`,
       currentPath: pageHref(page.slug),
       slug: page.slug,
       headingCategory: page.category,

@@ -408,7 +408,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: const Text('Developer'),
                 subtitle: const Text('Giofahreza'),
                 trailing: const Icon(Icons.open_in_new, size: 16),
-                onTap: () => _launchUrl('https://giofahreza.com'),
+                onTap: () => _launchUrl('https://thecode.id/who/'),
               ),
               ListTile(
                 leading: const Icon(Icons.security),
