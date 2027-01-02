@@ -81,7 +81,7 @@ MCP-compatible application explicitly approved access to notes.
 - **Redacted local activity** - 30-day history records actions and results,
   never note bodies or credentials
 
-See [AI Apps and MCP](https://thecode.id/gitvault/docs/ai-apps/) for setup,
+See [AI Apps and MCP](https://gitvault.thecode.id/docs/ai-apps/) for setup,
 permissions, supported transports, and the local OS-user trust boundary.
 
 ---
@@ -201,18 +201,18 @@ permissions, supported transports, and the local OS-user trust boundary.
 
 ## Documentation
 
-- [Live Docs](https://thecode.id/gitvault/docs/) - multi-page user docs for setup, sync, vault items, devices, recovery, and troubleshooting.
-- [Quick Start](https://thecode.id/gitvault/docs/quick-start/) - first setup flow for web or Android.
-- [Platform Support](https://thecode.id/gitvault/docs/platform-support/) - web, Android, and Desktop feature matrix.
-- [AI Apps and MCP](https://thecode.id/gitvault/docs/ai-apps/) - connect desktop AI applications to scoped notes.
-- [GitHub Sync](https://thecode.id/gitvault/docs/github-sync/) - private repository and fine-grained token setup.
-- [Connected Devices](https://thecode.id/gitvault/docs/devices/) - Link New Device, alerts, removal, and trust behavior.
-- [Recovery](https://thecode.id/gitvault/docs/recovery/) - trusted-device approval and lost-device new-token recovery.
-- [Release Verification](https://thecode.id/gitvault/docs/release-verification/) - APK and desktop archive checksums plus web version verification.
-- [FAQ](https://thecode.id/gitvault/docs/faq/) - common setup, sync, recovery, autofill, and release mistakes.
+- [Live Docs](https://gitvault.thecode.id/docs/) - multi-page user docs for setup, sync, vault items, devices, recovery, and troubleshooting.
+- [Quick Start](https://gitvault.thecode.id/docs/quick-start/) - first setup flow for web or Android.
+- [Platform Support](https://gitvault.thecode.id/docs/platform-support/) - web, Android, and Desktop feature matrix.
+- [AI Apps and MCP](https://gitvault.thecode.id/docs/ai-apps/) - connect desktop AI applications to scoped notes.
+- [GitHub Sync](https://gitvault.thecode.id/docs/github-sync/) - private repository and fine-grained token setup.
+- [Connected Devices](https://gitvault.thecode.id/docs/devices/) - Link New Device, alerts, removal, and trust behavior.
+- [Recovery](https://gitvault.thecode.id/docs/recovery/) - trusted-device approval and lost-device new-token recovery.
+- [Release Verification](https://gitvault.thecode.id/docs/release-verification/) - APK and desktop archive checksums plus web version verification.
+- [FAQ](https://gitvault.thecode.id/docs/faq/) - common setup, sync, recovery, autofill, and release mistakes.
 - [Docs Index](docs/README.md) - repository documentation entry point.
 - [User Guide](docs/user-guide.md) - single-file setup and recovery reference.
-- Web app - available at `https://thecode.id/gitvault/app/`.
+- Web app - available at `https://gitvault.thecode.id/app/`.
 
 ---
 

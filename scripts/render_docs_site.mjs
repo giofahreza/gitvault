@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 const ROOT = new URL("..", import.meta.url).pathname;
 const DOCS_ROOT = join(ROOT, "docs", "docs");
 // Public address of the site. The deploy workflows pass the one GitHub Pages reports.
-const SITE_URL = (process.env.GITVAULT_SITE_URL || "https://thecode.id/gitvault").replace(/\/+$/, "");
+const SITE_URL = (process.env.GITVAULT_SITE_URL || "https://gitvault.thecode.id").replace(/\/+$/, "");
 const VERSION = "20260910-red";
 const SCREENSHOT_VERSION = "theme-red-20260910";
 const UPDATED = "July 29, 2026";
